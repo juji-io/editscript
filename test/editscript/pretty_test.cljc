@@ -211,6 +211,21 @@
                                       {:max-depth 0})
                        "-   #entry ["))))
 
+(deftest added-map-key-order
+  (testing "mixed keys retain first-edit order beyond the array map threshold"
+    (let [ks (range 20)
+          edits (conj (mapv (fn [k] [[k] :+ k]) ks) [[3] :r :updated])]
+      (is (= (str "  {:z 0"
+                  (str/join (for [k ks] (str "\n+  " k " " (if (= k 3) :updated k))))
+                  "\n  }")
+             (render {:z 0} edits)))))
+  (testing "unfindable keys retain their position between other additions"
+    (let [s (e/edits->script [[[nil] :+ 1] [[##NaN] :+ 2] [[false] :+ 3]])]
+      (is (= [1 2 3] (mapv :value (:children (tree/annotate {} s)))))))
+  (testing "sorted maps interleave additions in comparator order"
+    (is (= "  {\n+  3 :c\n   2 :b\n+  1 :a\n  }"
+           (render (sorted-map-by > 2 :b) [[[1] :+ :a] [[3] :+ :c]])))))
+
 (deftest nan-key
   (is (str/includes? (render (array-map ##NaN 1) [[[:other] :+ 2]])
                      "##NaN 1"))

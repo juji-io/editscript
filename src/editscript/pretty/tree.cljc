@@ -140,26 +140,36 @@
         (conj (if missing? [] [removed]) {:op :add :value v :key final-key}))
       :else [(assoc (annotate* old (mapv child-edit changes)) :key k)])))
 
+(defn- append-new-keys [children a by-key edits]
+  ;; group-by loses insertion order once the map grows. Keep the original
+  ;; groups for keys like ##NaN that cannot find themselves by lookup.
+  (loop [ks (seq (remove #(contains? a %) (distinct (map ffirst edits))))
+         unmatched (remove #(contains? by-key (key %)) by-key)
+         out children]
+    (if ks
+      (let [entry (find by-key (first ks))
+            [k changes] (or entry (first unmatched))]
+        (recur (next ks) (if entry unmatched (next unmatched))
+               (into out (map-entry-nodes k (e/nada) changes))))
+      out)))
+
 (defn- map-children [a edits]
   (let [by-key (if (sorted? a)
                  (reduce #(update %1 (ffirst %2) (fnil conj []) %2) (empty a) edits)
                  (group-by ffirst edits))
-        added (remove #(contains? a (key %)) by-key)
         ;; Only a sorted map needs new keys interleaved with existing ones.
         entries (if (sorted? a)
-                  (into a (map (fn [[k _]] [k (e/nada)])) added)
+                  (into a (for [k (keys by-key) :when (not (contains? a k))]
+                            [k (e/nada)]))
                   a)
         children (reduce (fn [out [k v]]
                            (if-let [changes (get by-key k)]
                              (into out (map-entry-nodes k v changes))
                              (conj out (assoc (same v) :key k))))
                          [] entries)]
-    ;; A non-reflexive key such as ##NaN may not find its own group.
     (if (sorted? a)
       children
-      (reduce (fn [out [k changes]]
-                (into out (map-entry-nodes k (e/nada) changes)))
-              children added))))
+      (append-new-keys children a by-key edits))))
 
 ;; A sequence cursor keeps processed slots on the left and pending ones on
 ;; the right. Deleted slots stay in display order but never count as live.
