@@ -23,6 +23,18 @@ reproducibly seeded `test.check` generators. Results are written to
 
 The existing cross-library diff benchmark remains in `bench.clj`.
 
+## Equal values
+
+Compare `=`, `same-data?` and an empty quick diff on two independently
+built vectors of 200,000 pairs, map entries or maps. Each column reports
+the median of eleven runs after seven warmups. Input construction is
+outside the timed interval. Run from this directory with the JVM's
+default JIT settings, since Leiningen can limit compilation to tier 1.
+
+```bash
+java -Xmx1400m -cp "$(lein classpath)" clojure.main -m equality-bench
+```
+
 ## A* on map entries
 
 Run `lein run -m entry-sequence-bench` from this directory to measure

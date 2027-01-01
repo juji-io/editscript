@@ -158,25 +158,70 @@
   [k v]
   (first (array-map k v)))
 
-(defn- matching-entries?
-  "Equal collections can contain an entry on one side and a resizable
-  sequence on the other. Check only paths that diff can descend into."
-  [a b]
-  (or (identical? a b)
-      (not (coll? a))
-      (case (get-type a)
-        :map (reduce-kv (fn [_ k v]
-                          (if (matching-entries? v (get b k)) true (reduced false)))
-                        true a)
-        (:vec :lst :entry)
-        (and (= (map-entry? a) (map-entry? b))
-             (every? true? (map matching-entries? a b)))
-        true)))
+(declare same-node?)
+
+(defn- same-class? [a b]
+  #?(:cljs (identical? (type a) (type b))
+     :default (identical? (class a) (class b))))
+
+(defn- same-vector? [a b depth pending]
+  (let [n (count a)]
+    (and (= n (count b))
+         (or (same-class? a b) (= (map-entry? a) (map-entry? b)))
+         (loop [i 0]
+           (or (== i n)
+               (and (same-node? (nth a i) (nth b i) depth pending)
+                    (recur (inc i))))))))
+
+(defn- same-sequence? [a b depth pending]
+  (and (= (map-entry? a) (map-entry? b))
+       (loop [xs (seq a) ys (seq b)]
+         (cond
+           (identical? xs ys) true
+           (or (nil? xs) (nil? ys)) false
+           (same-node? (first xs) (first ys) depth pending)
+           (recur (next xs) (next ys))
+           :else false))))
+
+(defn- same-map? [a b depth pending]
+  (and (= (count a) (count b))
+       (or (same-class? a b) (not (or (record? a) (record? b))))
+       (reduce-kv (fn [_ k v]
+                    (let [w (get b k nada-instance)]
+                      (if (and (not (identical? w nada-instance))
+                               (same-node? v w depth pending))
+                        true (reduced false))))
+                  true a)))
+
+(defn- same-node? [a b depth pending]
+  (cond
+    (identical? a b) true
+    (or (number? a) (not (coll? a))) (= a b)
+    (zero? (long depth)) (do (vswap! pending conj [a b]) true)
+    :else
+    (let [d (dec (long depth))]
+      (cond
+        (and (vector? a) (vector? b)) (same-vector? a b d pending)
+        (and (map? a) (map? b)) (same-map? a b d pending)
+        (and (sequential? a) (sequential? b)) (same-sequence? a b d pending)
+        :else (= a b)))))
 
 (defn same-data?
-  "Can b reuse a without breaking a later edit to a map entry or sequence?"
+  "Compare values and entry slots together. Only descend through map values
+  and sequences, since diff treats map keys and set members as units."
   [a b]
-  (and (= a b) (matching-entries? a b)))
+  (cond
+    (identical? a b) true
+    (not (coll? a)) (= a b)
+    :else
+    ;; Compare up to 32 levels per pass to bound native stack usage.
+    ;; Only deeper subtrees need to allocate a pending pair.
+    (let [pending (volatile! nil)]
+      (loop [x a y b]
+        (and (same-node? x y 32 pending)
+             (if-let [[u v] (first @pending)]
+               (do (vswap! pending pop) (recur u v))
+               true))))))
 
 (defn- sizing*
   [data size]

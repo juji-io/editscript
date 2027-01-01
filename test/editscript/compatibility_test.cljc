@@ -54,6 +54,32 @@
 
 (defn- entry [k v] (first (array-map k v)))
 
+(deftest deep-data-equality
+  (let [nest (fn [wrap x] (nth (iterate wrap x) 4000))]
+    (doseq [wrap [vector #(vector :prefix % :suffix) #(list %) #(hash-map :k %)]]
+      (let [a (nest wrap 1)
+            b (nest wrap 1)]
+        (is (not (identical? a b)))
+        (doseq [algo [:quick :a-star]]
+          (is (empty? (e/get-edits (e/diff a b {:algo algo})))))
+        (is (not (edit/same-data? a (nest wrap 2))))))
+    (let [pair (nest vector (entry nil false))
+          v (nest vector [nil false])]
+      (is (not (edit/same-data? pair v)))
+      (is (not (edit/same-data? v pair)))
+      (is (edit/same-data? v (nest vector (list nil false)))))))
+
+(deftest collection-equality
+  (doseq [[a b] [[{} {:x nil}] [{:a nil} {:b nil}]
+                 [(array-map :a nil :b false) (hash-map :b false :a nil)]
+                 [[1 2] '(1 2)] [[1] '(1 2)] ['() []]
+                 [[1 2] (subvec [0 1 2] 1)] [#{1 2} #{2 3}]
+                 [{:a [1 2]} {:a '(1 2)}]]]
+    (is (= (= a b) (edit/same-data? a b) (edit/same-data? b a))))
+  ;; Both branches have work pending when the outer comparison finishes.
+  (let [deep #(nth (iterate vector %) 100)]
+    (is (not (edit/same-data? [(deep 0) (deep 2)] [(deep 1) (deep 2)])))))
+
 (deftest sequence-offsets-do-not-reserve-map-keys
   (doseq [[a b] [[{:delta [1 2 3]} {:delta [2 3]}]
                  [{:delta [1 2]} {:delta [1 2 3]}]
