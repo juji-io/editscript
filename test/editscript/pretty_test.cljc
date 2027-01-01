@@ -197,6 +197,10 @@
     (is (= (str colour "\n") (with-out-str (p/print-diff a b opts))))
     (is (= (str plain "\n") (with-out-str (p/print-script a script {:color? false}))))))
 
+(deftest unchanged-nan-key
+  (is (str/includes? (render (array-map ##NaN 1) [[[:other] :+ 2]])
+                     "##NaN 1")))
+
 (deftest comparator-equivalent-paths
   (let [a (sorted-map-by #(compare (str/lower-case %1) (str/lower-case %2)) "A" 1)
         edits [[["a"] :r 2] [["A"] :r 3] [["a"] :r 4]]]

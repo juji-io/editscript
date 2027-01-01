@@ -122,9 +122,8 @@
 (defn- child-edit [[path op value]]
   [(subvec path 1) op value])
 
-(defn- map-entry-nodes [a k changes]
-  (let [old (get a k (e/nada))
-        missing? (identical? old (e/nada))
+(defn- map-entry-nodes [k old changes]
+  (let [missing? (identical? old (e/nada))
         removed {:op :del :value old :key k}
         ;; Assoc preserves the stored key. After a dissoc the first write
         ;; establishes a new key, possibly equivalent under the comparator.
@@ -145,14 +144,15 @@
   (let [by-key (if (sorted? a)
                  (reduce #(update %1 (ffirst %2) (fnil conj []) %2) (empty a) edits)
                  (group-by ffirst edits))
-        keys' (if (sorted? a)
-                (keys (reduce #(assoc %1 %2 nil) a (keys by-key)))
-                (concat (keys a) (distinct (remove #(contains? a %) (map ffirst edits)))))]
-    (reduce (fn [out k]
+        edited-keys (if (sorted? a) (keys by-key) (distinct (map ffirst edits)))
+        added (for [k edited-keys :when (not (contains? a k))] [k (e/nada)])
+        entries (if (sorted? a) (into a added) (concat a added))]
+    ;; Some keys, such as ##NaN, cannot reliably look up their own value.
+    (reduce (fn [out [k v]]
               (if-let [changes (get by-key k)]
-                (into out (map-entry-nodes a k changes))
-                (conj out (assoc (same (get a k)) :key k))))
-            [] keys')))
+                (into out (map-entry-nodes k v changes))
+                (conj out (assoc (same v) :key k))))
+            [] entries)))
 
 ;; A sequence cursor keeps processed slots on the left and pending ones on
 ;; the right. Deleted slots stay in display order but never count as live.
