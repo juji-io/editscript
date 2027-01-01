@@ -1,4 +1,4 @@
-(defproject juji/editscript "1.0.0-SNAPSHOT"
+(defproject juji/editscript "1.0.0"
   :description "A diff library for Clojure/ClojureScript data structures"
   :url "https://github.com/juji-io/editscript"
   :lein-release {:deploy-via :clojars}

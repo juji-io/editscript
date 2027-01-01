@@ -1,33 +1,38 @@
 # Change Log
 
-## [1.0.0-SNAPSHOT] - Unreleased
+## [1.0.0] - 2027-01-02
 
 ### Added
 - `editscript.pretty` prints or renders changes between values and from
   stored or combined scripts. Includes configurable context, ANSI colour
   and inline character, word and line edits.
 - `editscript.core/locate` looks up edit paths and accepts an optional
-  fallback for missing values (#36).
+  fallback for missing values ([#36](https://github.com/juji-io/editscript/issues/36)).
 - Both algorithms support `:max-depth` and recursively compare the key
   and value of a native map entry. Patching preserves the entry type
-  when editing these slots (#7, #20).
+  when editing these slots ([#7](https://github.com/juji-io/editscript/issues/7),
+  [#20](https://github.com/juji-io/editscript/issues/20)).
 - Added replay fixtures from 0.8.0 and the readable diff development
-  revision. Documented root paths, saved scripts and composition (#2, #8, #40).
+  revision. Documented root paths, saved scripts and composition
+  ([#2](https://github.com/juji-io/editscript/issues/2),
+  [#8](https://github.com/juji-io/editscript/issues/8),
+  [#40](https://github.com/juji-io/editscript/issues/40)).
 
 ### Fixed
 - Word and line diffs preserve exact target delimiters. Existing stored
   scripts retain their original interpretation.
 - `change-ratio` counts values removed at the time of deletion, including
-  repeated indices and combined edits (#35).
+  repeated indices and combined edits ([#35](https://github.com/juji-io/editscript/issues/35)).
 - A* sequence offsets no longer collide with a user map key named `:delta`.
 - Qualified ClojureScript type hints and added a standalone consumer
-  build that fails on undeclared variables (#38).
+  build that fails on undeclared variables ([#38](https://github.com/juji-io/editscript/issues/38)).
 
 ### Improved
 - A* aligns vectors and lists of map entries using the fast sequence
   algorithm and retains recursive edits within changed entries.
 - A* can skip indexing shared siblings when one value changes in a root
-  map. See the [JVM and Node benchmark](bench/shared-values.md) (#39).
+  map. See the [JVM and Node benchmark](bench/shared-values.md)
+  ([#39](https://github.com/juji-io/editscript/issues/39)).
 
 
 ## [0.8.0] - 2026-08-16
@@ -114,7 +119,7 @@
 
 ## [0.5.5] - 2021-03-01
 ### Fixed
-- handle MapEntry [#18]
+- handle MapEntry [#18](https://github.com/juji-io/editscript/issues/18)
 
 ## [0.5.4] - 2020-12-29
 ### Improved

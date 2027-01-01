@@ -442,7 +442,7 @@ distance between trees and related problems. SIAM Journal of Computing,
 
 ## License
 
-Copyright © 2018-2026 [Huahai Yang](https://huahaiy.github.io/) and
+Copyright © 2018-2027 [Huahai Yang](https://huahaiy.github.io/) and
 contributors.
 
 Distributed under the Eclipse Public License either version 1.0 or (at
