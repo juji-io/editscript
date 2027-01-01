@@ -110,6 +110,33 @@
   (is (= "  {:a 1\n-  2 3\n+  2 4\n  }"
          (p/render-diff (array-map :a 1 2 3) (array-map :a 1 2 4)))))
 
+(defrecord Foo [x])
+(defrecord Bar [x])
+
+(deftest record-layout
+  (let [a (->Foo 1)
+        b (->Bar 1)
+        opening #(first (str/split (pr-str %) #":" 2))
+        script (e/edits->script [[[] :r b]])]
+    (testing "the same fields retain distinct record tags when wrapped"
+      (is (= (str "- " (opening a) "\n-   :x 1\n- }\n+ " (opening b) "\n+   :x 1\n+ }")
+             (p/render-script a script {:width 8})))
+      (is (= (str "- " (pr-str a) "\n+ " (pr-str b))
+             (p/render-script a script {:width 200}))))
+    (testing "a field edit retains the enclosing record"
+      (let [edit (e/edits->script [[[:x] :r 2]])
+            node (tree/annotate a edit)]
+        (is (= (str "  " (opening a) "\n-   :x 1\n+   :x 2\n  }")
+               (p/render-script a edit)))
+        (is (= a (tree/before node)))
+        (is (= (->Foo 2) (tree/after node)))))
+    (testing "only deleting a declared field drops the tag"
+      (let [extended (assoc a :extra 3)
+            remove-key #(tree/annotate extended (e/edits->script [[[%] :-]]))]
+        (is (= a (tree/after (remove-key :extra))))
+        (is (= {:extra 3} (tree/after (remove-key :x))))
+        (is (= extended (tree/before (remove-key :x))))))))
+
 (deftest collapsing
   (let [a (vec (range 10)) b (assoc a 5 17)]
     (is (= "  [… 3 unchanged\n   3\n   4\n-  5\n+  17\n   6\n   7\n   … 2 unchanged]"
@@ -227,6 +254,21 @@
                                  [[1] :+ nil] [[2] :r :b]]))))
 
 (deftest independent-print-settings
+  (testing "println realizes a lazy sequence of inline diffs"
+    (let [diffs (map #(p/render-diff % "hello world" {:str-diff :character})
+                     ["hello word"])]
+      (is (= (with-out-str (println (list "  \"hello wor{+l+}d\"")))
+             (with-out-str (println diffs))))))
+  (testing "caller bindings cannot alter the printed values"
+    (let [v (with-meta {:user/name ["Ann"]} {:source :test})]
+      (is (= "- nil\n+ {:user/name [\"Ann\"]}"
+             (binding [*print-readably* false
+                       *print-meta* true
+                       *print-dup* true
+                       *print-namespace-maps* true
+                       *print-length* 0
+                       *print-level* 0]
+               (render nil [[[] :r v]]))))))
   (let [a {[1 2] [[1 2]] :unchanged [1 2 3 4 5 6]}
         edits [[[[1 2]] :r [[1 3]]]]
         expected (render a edits)]

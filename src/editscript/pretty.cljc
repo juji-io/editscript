@@ -102,15 +102,20 @@
 
 (defn- key-prefix [key] (str (printable key) " "))
 
+(defn- record-opening [s]
+  ;; Keep the runtime's spelling of the record tag, including its namespace.
+  (or (re-find #"^#[^{]+\{" s) "{"))
+
 (defn- value-lines
   "Wrap a whole addition or deletion at collection boundaries. A scalar
   may exceed the soft width. Every line retains the edit marker."
   [op prefix value width]
   (let [s (printable value)
-        type (edit/get-type value)
+        type (if (record? value) :map (edit/get-type value))
         [open close] (delimiters type)]
     (if (and open (seq value) (> (+ (count prefix) (count s)) width))
-      (let [indent (apply str (repeat (count prefix) " "))
+      (let [open (if (record? value) (record-opening s) open)
+            indent (apply str (repeat (count prefix) " "))
             child-indent (str indent "  ")]
         (concat [[op (str prefix open)]]
                 (mapcat (fn [item]
@@ -126,15 +131,19 @@
 
 (defn- collection-lines [node prefix {:keys [context] :as opts}]
   (let [[open close] (delimiters (:type node))
+        record (:record-base node)
+        open (if record
+               (binding [*print-length* 0] (record-opening (printable record)))
+               open)
         indent (apply str (repeat (count prefix) " "))
-        pad (str indent (if (= :set (:type node)) "  " " "))
+        pad (str indent (if (or record (= :set (:type node))) "  " " "))
         children (with-context (ordered-children node) context)
         body (into [] (mapcat #(lines % pad opts)) children)
         [first-op first-text] (first body)
         ;; Share a delimiter with context, but never mark the enclosing
         ;; collection as added or removed just because an edge child is.
         opening (str prefix open)
-        body (if (= first-op :same)
+        body (if (and (not record) (= first-op :same))
                (assoc body 0 [:same (str opening (subs first-text (count pad)))])
                (into [[:same opening]] body))]
     (if (= :same (first (peek body)))
@@ -162,7 +171,15 @@
    (let [{:keys [width context color?] :as opts} (merge {:width 80 :context 2} opts)]
      (when-not (and (pos-int? width) (or (nil? context) (nat-int? context)))
        (throw (ex-info "Expected positive :width and non-negative or nil :context" opts)))
-     (binding [*print-length* nil *print-level* nil]
+     ;; A lazy caller can realize this diff inside println. Inline string
+     ;; segments rely on pr-str supplying quotes even in that context.
+     (binding [*print-readably* true
+               *print-meta* false
+               *print-dup* false
+               *print-namespace-maps* false
+               *print-length* nil
+               *print-level* nil
+               #?@(:cljs [*print-fn-bodies* false])]
        (let [node (tree/annotate a script)]
          (if (= :same (:op node))
            "No changes."

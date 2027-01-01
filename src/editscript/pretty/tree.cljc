@@ -46,7 +46,7 @@
                 :entry (apply e/make-entry items)
                 :vec (vec items)
                 :lst (into '() (reverse items))
-                :map (into (or (:sorted-base node) {}) items)
+                :map (into (or (:record-base node) (:sorted-base node) {}) items)
                 :set (into (or (:sorted-base node) #{}) items)))
       value)))
 
@@ -288,13 +288,23 @@
               :else {:op :del :value k}))
           order)))
 
+(defn- record-base [a edits]
+  ;; Records have no empty instance. Remove deleted keys before projecting
+  ;; either side. Deleting a declared field also drops the record type.
+  (reduce (fn [base [path op]]
+            (if (and (= :- op) (= 1 (count path)))
+              (dissoc base (first path))
+              base))
+          a edits))
+
 (defn- annotate* [a edits]
   (cond
     (empty? edits) (same a)
     ;; A whole-value edit supersedes the detail of earlier changes.
     (some (comp empty? first) edits) (replacement a edits)
     :else
-    (let [type (e/get-type a)
+    (let [base (when (record? a) (record-base a edits))
+          type (if base :map (e/get-type a))
           children (case type
                      :map (map-children a edits)
                      :set (set-children a edits)
@@ -302,14 +312,16 @@
                               (mapv #(annotate* (nth a %) (mapv child-edit (get slots %)))
                                     [0 1]))
                      (:vec :lst) (sequence-children a edits))
-          node {:op :coll :type type :children children
-                :sorted-base (when (sorted? a) (empty a))}]
-      (if (or (every? #(= :same (:op %)) children)
-              (and (#{:vec :lst} type)
-                   (some #(= :del (:op %)) children)
-                   (same-value? a (after node))))
-        (same a)
-        node))))
+          node (cond-> {:op :coll :type type :children children
+                        :sorted-base (when (sorted? a) (empty a))}
+                 base (assoc :record-base base))]
+      (cond
+        (and base (not (record? base))) {:op :replace :old a :new (after node)}
+        (every? #(= :same (:op %)) children) (same a)
+        (and (#{:vec :lst} type)
+             (some #(= :del (:op %)) children)
+             (same-value? a (after node))) (same a)
+        :else node))))
 
 (defn annotate
   "Return the net change, resolving each path in the state at that edit."
