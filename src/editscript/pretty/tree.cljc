@@ -28,7 +28,8 @@
                               (and (same-value? k k') (same-value? v v'))))
                           a)
              :set (every? #(same-value? % (get b % (e/nada))) a)
-             (:vec :lst) (every? true? (map same-value? a b))
+             (:vec :lst :entry) (and (= (map-entry? a) (map-entry? b))
+                                     (every? true? (map same-value? a b)))
              true))))
 
 (defn- project
@@ -42,6 +43,7 @@
                           (let [v (project child old?)]
                             (if (= :map type) [(:key child) v] v)))]
               (case type
+                :entry (apply e/make-entry items)
                 :vec (vec items)
                 :lst (into '() (reverse items))
                 :map (into (or (:sorted-base node) {}) items)
@@ -296,6 +298,9 @@
           children (case type
                      :map (map-children a edits)
                      :set (set-children a edits)
+                     :entry (let [slots (group-by ffirst edits)]
+                              (mapv #(annotate* (nth a %) (mapv child-edit (get slots %)))
+                                    [0 1]))
                      (:vec :lst) (sequence-children a edits))
           node {:op :coll :type type :children children
                 :sorted-base (when (sorted? a) (empty a))}]

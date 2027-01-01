@@ -11,13 +11,12 @@
 
 ## :hear_no_evil: What is it?
 
-Editscript is a library designed to extract the differences between two
-Clojure/Clojurescript data structures as an "editscript", which represents the
-minimal modification necessary to transform one to another.
-
-Currently, this library can diff and patch any nested Clojure/Clojurescript data
-structures consisting of regular maps, vectors, lists, sets and values. Custom
-data can also be handled if you implement our protocols.
+Editscript computes a sequence of edits between two Clojure or ClojureScript
+values. Applying those edits to the first value reconstructs the second under
+Clojure equality (`=`). It traverses regular maps, vectors, lists, sets and
+map entries, and treats other values as leaves. Equal values can share the
+original representation. For example, an equal list and vector need no edits.
+Metadata changes alone produce no edits.
 
 ## :satisfied: Status
 
@@ -84,38 +83,108 @@ Based Software Architecture Patterns.
 
 ```
 
-An Editscript contains a vector of edits, where each edit is a vector of two or
-three elements.
+### Paths and operations
 
-The first element of an edit is the path, similar to the path vector in the
-function call `update-in`. However, `update-in` only works for associative data
-structures (map and vector), whereas the editscript works for map, vector, list
-and set alike.
+Each edit uses a path relative to the state **after all earlier edits**.
+An empty path `[]` names the root. Maps use keys, sets use the member itself,
+and vectors and lists use zero-based indices. A standalone map entry has two
+fixed positions, key at `0` and value at `1`. Editing either preserves the
+native entry type.
+An entry and a two-element vector or list can compare equal. Switching
+between them still emits a replacement so subsequent edits in a combined
+script can insert or delete sequence elements.
 
-The second element of an edit is a keyword representing the edit operation,
-which is one of `:-` (deletion), `:+` (addition), `:r` (data replacement),
-`:s` (character edit), `:sw` (word edit) or `:sl` (line edit).
+```clojure
+(e/locate {:user {:age 31}} [:user :age])           ;; => 31
+(e/locate {:active false} [:active] :missing)       ;; => false
+(e/locate [nil] [1] :missing)                       ;; => :missing
+(e/locate #{nil} [nil] :missing)                    ;; => nil
 
-For addition and replacement operation, the third element is the value of new data.
-
-```Clojure
-
-;; get the edits as a plain Clojure vector
-(def v (e/get-edits d))
-
-v
-;;==>
-;;[[[0] :r "Hello world"] [[2] :r 23] [[3 :a 0] :-] [[6 3] :+ 3]]
-
-;; the plain Clojure vector can be passed around, stored, or modified as usual,
-;; then be loaded back as a new EditScript
-(def d' (e/edits->script v))
-
-;; the new EditScript works the same as the old one
-(= b (e/patch a d'))
-;;==> true
-
+(def before (find {:user {:age 31}} :user))
+(def after  (find {:user {:age 32}} :user))
+(e/get-edits (e/diff before after {:algo :quick}))  ;; => [[[1 :age] :r 32]]
+(map-entry? (e/patch before (e/diff before after))) ;; => true
 ```
+
+`locate` returns the input for `[]`. Missing keys or members, keys that
+cannot be compared in a sorted collection, invalid or out-of-range
+indices and paths descending through a scalar return `nil` by default.
+Pass a distinct third argument to distinguish a missing path from a stored
+`nil`.
+
+| Edit | Effect |
+| --- | --- |
+| `[path :+ value]` | Add a binding or member, or insert at a sequence index. |
+| `[path :-]` | Remove the value at the path. |
+| `[path :r value]` | Replace the value, including an entire subtree. |
+| `[path :s edits]` | Edit a string by character. |
+| `[path :sw edits]` | Edit a string by space-separated words. |
+| `[path :sl edits]` | Edit a string by line. |
+
+Inside string edits, an integer copies that many source units, `[:- n]`
+skips `n` units, `[:+ segment]` inserts a segment and `[:r segment]`
+replaces as many units as the segment contains. A segment is a string for
+`:s` and a vector of strings for `:sw` or `:sl`. Word and line edits rejoin
+units with a space or LF. If that would change the target, for example by
+dropping a final newline, `diff` replaces the whole string.
+
+A single edit can cover many changed keys. For example, both scripts below
+patch `{}` to `{:foo :bar}`, and only the second path mentions `:foo`.
+
+```clojure
+(e/get-edits (e/diff {} {:foo :bar} {:algo :a-star :vec-timeout nil}))
+;; => [[[] :r {:foo :bar}]]
+(e/get-edits (e/diff {} {:foo :bar} {:algo :quick :vec-timeout nil}))
+;; => [[[:foo] :+ :bar]]
+```
+
+### Saving and combining scripts
+
+Save the vector from `get-edits` alongside its original input or a reference
+to that version. Restore it with `edits->script`. The edit format supports
+replay across releases even when a newer algorithm chooses different edits.
+Use a serializer that preserves the types you need. For instance, plain EDN
+reads a printed map entry in a replacement payload as a vector.
+
+```clojure
+(def start [1 [2 3] 4])
+(def step1 (e/diff start [[2 3] 4] {:algo :quick}))
+(def step2 (e/diff [[2 3] 4] [4] {:algo :quick}))
+(def saved (e/get-edits (e/combine step1 step2)))
+;; => [[[0] :-] [[0] :-]]
+(e/patch start (e/edits->script saved)) ;; => [4]
+
+;; Inspect each deletion before applying it.
+(reduce (fn [state [path op :as edit]]
+          (when (= op :-) (prn (e/locate state path)))
+          (e/patch state (e/edits->script [edit])))
+        start saved)
+;; prints 1 and then [2 3], returns [4]
+```
+
+`combine` concatenates operations in order. The second script must start
+from the first script's result. `change-ratio` counts added and replacement
+nodes, one node per string edit and the nodes actually removed by each
+deletion. It divides the total by the original node count (4/6 above).
+Repeated changes can produce a ratio greater than one.
+
+### Diff options
+
+* `:algo` defaults to `:a-star`, which searches for a compact script.
+  Choose `:quick` for a fast traversal, especially when several large
+  branches share structure. A* can skip indexing unchanged siblings when
+  just one value in an ordinary root map differs by identity.
+  See the [JVM and Node measurements](bench/shared-values.md).
+* `:max-depth` defaults to `nil` (unlimited). A non-negative integer limits
+  edit path length. At the limit a changed value is replaced as a whole.
+  Zero permits only root edits. A* stops indexing at the limit and can
+  still replace a shallower subtree.
+* `:str-diff` accepts `:none` (default), `:character`, `:word` or `:line`.
+  `:str-change-limit` defaults to `0.2`. String edits require more than
+  80% of the original units to remain unchanged at this setting.
+* `:vec-timeout` gives vector, list and string searches a shared deadline
+  in milliseconds (default `1000`). A timed-out comparison falls back to
+  replacement. Set it to `nil` to disable the deadline.
 
 ### Readable diffs
 
@@ -207,18 +276,15 @@ the tests considered only vectors and maps. Use it if you understand its failing
 patterns and are able to avoid them in your data.
 
 Editscript supports data preservation and recovery, and `editscript.pretty`
-can display the same scripts for review. If speed is your primary concern, the quick
-algorithm of Editscript is the fastest among all the alternatives, and its diff
-size is reasonably small for the benchmarked data sets. If the diff size is your
-primary concern, A\* algorithm is the only available option that guarantees
-optimal data size, but it is also the slowest.
+can display the same scripts for review.
 
 ## :zap: Diffing Algorithms
 
-As mentioned, the library currently implements two diffing algorithms. The
-default algorithm produces diffs that are optimal in the number of editing
-operations and the resulting script size. A quick algorithm is also provided,
-which does not guarantee optimal results but is very fast.
+The default A\* algorithm minimizes a structural cost based on operations
+and subtree sizes. Serialized byte counts also depend on the encoding and
+the values in each path. Quick prioritizes speed. Both algorithms compare
+sets by membership. A change inside a set member can appear as a deletion
+and an addition, or A\* can replace the whole set.
 
 ### A\* diffing
 

@@ -59,6 +59,17 @@
   (when-let [deadline (::vec-deadline opts)]
     (<= ^long deadline (long (current-time)))))
 
+(defn diff-options [opts]
+  (when-some [limit (:max-depth opts)]
+    (when-not (nat-int? limit)
+      (throw (ex-info "Expected a non-negative integer or nil for :max-depth"
+                      {:max-depth limit}))))
+  (with-vec-deadline opts))
+
+(defn at-depth-limit? [opts path]
+  (when-some [limit (:max-depth opts)]
+    (>= (count path) (long limit))))
+
 (def ^:private deadline-check-mask (long 255))
 
 (defn- periodic-timeout?
@@ -118,7 +129,7 @@
                              (let [ax (get a x)
                                    by (get b y)]
                                (and (= (type ax) (type by))
-                                    (= ax by))))
+                                    (e/same-data? ax by))))
                       (let [x'          (inc x)
                             y'          (inc y)
                             until-check (dec until-check)]
@@ -275,14 +286,22 @@
     :line      (vec (s/split-lines s))
     (throw (ex-info "Unknown string diff level" {:str-diff level}))))
 
+(defn- lossless-target? [level target units]
+  ;; Stored word and line scripts use a fixed separator. Splitting can
+  ;; discard trailing delimiters or normalize CRLF to LF.
+  (case level
+    :character true
+    :word (= target (s/join " " units))
+    :line (= target (s/join "\n" units))))
+
 (defn diff-str
   [script path a b {:keys [str-change-limit str-diff]
                     :or   {str-change-limit 0.2}
                     :as   opts}]
   (let [a'    (transform-str a str-diff)
         b'    (transform-str b str-diff)
-        edits (vec-edits a' b' opts)]
-    (if (= edits :timeout)
+        edits (when (lossless-target? str-diff b b') (vec-edits a' b' opts))]
+    (if (or (nil? edits) (= edits :timeout))
       (e/replace-data script path b)
       (let [ca        (count a')
             unchanged (double (transduce (filter integer?) + edits))]

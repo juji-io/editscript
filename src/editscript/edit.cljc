@@ -10,11 +10,9 @@
 
 (ns ^:no-doc editscript.edit
   #?(:clj (:import [clojure.lang PersistentVector IPersistentList IPersistentMap
-                    IPersistentSet IPersistentVector MapEntry]
-                   [java.util Map$Entry])
-	:cljr (:import [clojure.lang PersistentVector IPersistentList IPersistentMap
-                    IPersistentSet IPersistentVector MapEntry]
-                  )))
+                    IPersistentSet IPersistentVector MapEntry])
+     :cljr (:import [clojure.lang PersistentVector IPersistentList IPersistentMap
+                     IPersistentSet IPersistentVector MapEntry])))
 
 (defprotocol IEdit
   (auto-sizing [this path value])
@@ -62,16 +60,13 @@
      (get-type [_] :map)
 
      IPersistentVector
-     (get-type [_] :vec)
+     (get-type [v] (if (map-entry? v) :entry :vec))
 
      IPersistentSet
      (get-type [_] :set)
- 
-     Map$Entry
-     (get-type [_] :val)
 
      MapEntry
-     (get-type [_] :val)
+     (get-type [_] :entry)
 
      nil
      (get-type [_] :val)
@@ -91,13 +86,13 @@
      (get-type [_] :map)
 
      IPersistentVector
-     (get-type [_] :vec)
+     (get-type [v] (if (map-entry? v) :entry :vec))
 
      IPersistentSet
      (get-type [_] :set)
 
      MapEntry
-     (get-type [_] :val)
+     (get-type [_] :entry)
 
      nil
      (get-type [_] :val)
@@ -135,7 +130,13 @@
      (get-type [_] :vec)
 
      MapEntry
-     (get-type [_] :val)
+     (get-type [_] :entry)
+
+     BlackNode
+     (get-type [_] :entry)
+
+     RedNode
+     (get-type [_] :entry)
 
      PersistentHashSet
      (get-type [_] :set)
@@ -152,14 +153,39 @@
      default
      (get-type [_] :val)))
 
+(defn make-entry
+  "Construct a native map entry, including when the key is nil or false."
+  [k v]
+  (first (array-map k v)))
+
+(defn- matching-entries?
+  "Equal collections can contain an entry on one side and a resizable
+  sequence on the other. Check only paths that diff can descend into."
+  [a b]
+  (or (identical? a b)
+      (not (coll? a))
+      (case (get-type a)
+        :map (reduce-kv (fn [_ k v]
+                          (if (matching-entries? v (get b k)) true (reduced false)))
+                        true a)
+        (:vec :lst :entry)
+        (and (= (map-entry? a) (map-entry? b))
+             (every? true? (map matching-entries? a b)))
+        true)))
+
+(defn same-data?
+  "Can b reuse a without breaking a later edit to a map entry or sequence?"
+  [a b]
+  (and (= a b) (matching-entries? a b)))
+
 (defn- sizing*
   [data size]
-  (let [up (fn [s] (inc ^long s))]
-    (if (#{:vec :lst :map :set} (get-type data))
-      (do (vswap! size up)
-          (doseq [child data]
-            (sizing* child size)))
-      (vswap! size up))))
+  (vswap! size inc)
+  (case (get-type data)
+    ;; Preserve the historical script size of maps (one per association).
+    :map (vswap! size + (count data))
+    (:vec :lst :set :entry) (doseq [child data] (sizing* child size))
+    nil))
 
 (defn- sizing
   [data]

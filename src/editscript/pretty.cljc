@@ -16,7 +16,7 @@
             [editscript.pretty.tree :as tree]))
 
 (def ^:private delimiters
-  {:vec ["[" "]"] :lst ["(" ")"] :map ["{" "}"] :set ["#{" "}"]})
+  {:entry ["[" "]"] :vec ["[" "]"] :lst ["(" ")"] :map ["{" "}"] :set ["#{" "}"]})
 
 (defn- printable [value]
   ;; pr-str leaves some control characters (including ESC) unescaped.
@@ -176,15 +176,7 @@
   :none and :color? false."
   ([a b] (render-diff a b nil))
   ([a b opts]
-   (let [opts (merge {:algo :quick} opts)
-         script (e/diff a b opts)]
-     ;; Word and line tokenization can discard a final delimiter or CRLF.
-     ;; Only a fresh diff has a target against which to check the result.
-     (if (and (#{:word :line} (:str-diff opts))
-              (some #(#{:sw :sl} (second %)) (e/get-edits script))
-              (not= b (e/patch a script)))
-       (render-script a (e/diff a b (assoc opts :str-diff :none)) opts)
-       (render-script a script opts)))))
+   (render-script a (e/diff a b (merge {:algo :quick} opts)) opts)))
 
 (defn print-script
   "Print render-script with a final newline. ANSI colour defaults to on."

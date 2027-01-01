@@ -68,8 +68,8 @@
        (compare h (.-h ^Coord that))))
 
    :cljs
-   (deftype Coord [^Node a
-                   ^Node b
+   (deftype Coord [^editscript.util.index/Node a
+                   ^editscript.util.index/Node b
                    ^long h]
      IHash
      (-hash [_] h)
@@ -144,7 +144,7 @@
   (let [^long gx gx
         ^long gy gy]
     (case type
-      (:map :set) 0
+      (:map :set :entry) 0
       (:vec :lst) (let [x  (if (identical? ra na) gx (i/get-order na))
                         y  (if (identical? rb nb) gy (i/get-order nb))
                         dy (- gy ^long y)
@@ -187,13 +187,12 @@
         rb   (.-b end)
         na   (.-a cur)
         nb   (.-b cur)
-        a=b  (= (i/get-value na) (i/get-value nb))
         x=gx (identical? na ra)
         x<gx (not x=gx)
         y<gy (not (identical? nb rb))
         na'  (next-node na ra)
         nb'  (next-node nb rb)]
-    (if (and x<gx y<gy a=b)
+    (if (and x<gx y<gy (e/same-data? (i/get-value na) (i/get-value nb)))
       (explore type end came gx gy state := cur na' nb' nil opts upper-bound)
       (let [state (if x<gx
                     (explore type end came gx gy state :- cur na' nb nil
@@ -212,6 +211,13 @@
                    opts upper-bound)
           state)))))
 
+(defn- binding-op
+  "Set keys are the members themselves. Map values can need a replacement
+  even when the corresponding keys match."
+  [type na nb]
+  (if (or (= type :set) (e/same-data? (i/get-value na) (i/get-value nb)))
+    := :r))
+
 (defn- map-frontier
   [type ^Coord init ^Coord end came gx gy ^State state ^Coord cur opts
    upper-bound]
@@ -226,9 +232,7 @@
       (explore type end came gx gy state
                (if (contains? (i/get-value ra) kb) := :a)
                cur ra (next-node nb rb) nil opts upper-bound)
-      (let [va  (i/get-value na)
-            vb  (i/get-value nb)
-            mb  (i/get-value rb)
+      (let [mb  (i/get-value rb)
             na' (next-node na ra)
             cb  (i/get-children rb)]
         (if (identical? na' ra)
@@ -237,19 +241,19 @@
                 enda-nb  (cb ka)]
             (if (contains? mb ka)
               (if (= ka kb)
-                (explore type end came gx gy state (if (= va vb) := :r)
+                (explore type end came gx gy state (binding-op type na nb)
                          cur ra start-nb nil opts upper-bound)
                 (let [enda  (coord na enda-nb)
                       state (explore type end came gx gy state := cur
                                      na enda-nb enda opts upper-bound)]
-                  (explore type end came gx gy state :r enda
+                  (explore type end came gx gy state (binding-op type na enda-nb) enda
                            ra start-nb nil opts upper-bound)))
               (explore type end came gx gy state :- cur
                        ra start-nb nil opts upper-bound)))
           ;; testing keys of a
           (if (contains? mb ka)
             (if (= ka kb)
-              (explore type end came gx gy state (if (= va vb) := :r) cur
+              (explore type end came gx gy state (binding-op type na nb) cur
                        na' (or (cb (i/get-key na')) nb) nil opts upper-bound)
               (explore type end came gx gy state := cur
                        na (cb ka) nil opts upper-bound))
@@ -257,8 +261,15 @@
                      na' nb nil opts upper-bound)))))))
 
 (defn- frontier
-  [type init end came gx gy state cur opts upper-bound]
+  [type init ^Coord end came gx gy state ^Coord cur opts upper-bound]
   (case type
+    ;; Entries have exactly two slots. Align key with key and value with
+    ;; value. Neither insertion nor deletion can shift these positions.
+    :entry (let [na (.-a cur)
+                 nb (.-b cur)]
+             (explore type end came gx gy state (binding-op type na nb)
+                      cur (next-node na (.-a end)) (next-node nb (.-b end))
+                      nil opts upper-bound))
     (:vec :lst) (vec-frontier type end came gx gy state cur opts upper-bound)
     (:map :set) (map-frontier type init end came gx gy state cur opts
                               upper-bound)))
@@ -364,15 +375,15 @@
       ;; both are leaves, skip or replace
       (= 1 sa sb)
       (do (vswap! came assoc coord {})
-          (if (= va vb)
+          (if (e/same-data? va vb)
             0
             2))
-      ;; one of them is leaf, replace
+      ;; The bounded index treats values at the depth limit as leaves.
       (or (= 1 sa) (= 1 sb))
       (replace-cost came coord sb)
       ;; non-empty coll with same type, drill down
       (= typea (e/get-type vb))
-      (if (= va vb)
+      (if (e/same-data? va vb)
         (do (vswap! came assoc coord {}) 0)
         (let [r (inc ^long sb)
               a (if (and (#{:vec :lst} typea)
@@ -413,8 +424,10 @@
   (and node
        (#{:vec :lst} (-> node i/get-value e/get-type))))
 
+;; Key offsets by the entire original sequence path. No map key in the
+;; input can then collide with the bookkeeping for its parent.
 (defn- adjust-delete-insert
-  [trie op root path]
+  [offsets op root path]
   (if (= op :=)
     path
     (loop [newp []
@@ -423,54 +436,55 @@
            left path]
       (if (seq left)
         (let [[k & ks] left
-              ^long d  (get-in @trie (conj prev :delta) 0)]
+              ^long d  (get @offsets prev 0)]
           (recur (conj newp (if (index-key? node) (+ ^long k d) k))
                  (conj prev k)
                  ((i/get-children node) k)
                  ks))
         (if (index-key? (i/get-parent node))
-          (let [seen    (conj (if (seq path) (pop path) path) :delta)
-                ^long d (get-in @trie seen 0)]
-            (vswap! trie assoc-in seen (case op :- (dec d) :i (inc d) d))
+          (let [seen    (pop path)
+                ^long d (get @offsets seen 0)]
+            (vswap! offsets assoc seen (case op :- (dec d) :i (inc d) d))
             newp)
           newp)))))
 
 (defn- adjust-append
-  [trie op na nb path path']
+  [offsets op na nb path path']
   (if (= op :a)
     (if (index-key? na)
-      (conj path' (let [seen    (conj path :delta)
-                        ^long d (get-in @trie seen 0)]
-                    (vswap! trie assoc-in seen (inc d))
+      (conj path' (let [^long d (get @offsets path 0)]
+                    (vswap! offsets assoc path (inc d))
                     (+ d (-> na i/get-children count))))
       (conj path' (i/get-key nb)))
     path'))
 
 (defn- convert-path
-  [trie op roota na nb path]
+  [offsets op roota na nb path]
   (->> path
-       (adjust-delete-insert trie op roota)
-       (adjust-append trie op na nb path)))
+       (adjust-delete-insert offsets op roota)
+       (adjust-append offsets op na nb path)))
 
 (defn- write-script
   [steps roota script {:keys [str-diff]
                        :or   {str-diff :none}
                        :as   opts}]
   (reduce
-    (fn [trie [op na nb]]
-      (let [path (convert-path trie op roota na nb (i/get-path na))
+    (fn [offsets [op na nb]]
+      (let [local (convert-path offsets op roota na nb (i/get-path na))
+            path (if-let [prefix (::prefix opts)] (into prefix local) local)
             va   (i/get-value na)
             vb   (i/get-value nb)]
         (case op
           :-      (e/delete-data script path)
           :r      (if (and (= :str (e/get-type va) (e/get-type vb))
+                           (not (co/at-depth-limit? opts path))
                            (not= str-diff :none))
                     (co/diff-str script path va vb opts)
                     (e/replace-data script path vb))
           (:a :i) (e/add-data script path vb)
           nil)
-        trie))
-    (volatile! {:delta 0})
+        offsets))
+    (volatile! {})
     steps))
 
 (defn- trace*
@@ -489,7 +503,7 @@
           steps))
       (let [ra (.-a cur)
             rb (.-b cur)]
-        (vswap! steps conj [(if (= (i/get-value ra) (i/get-value rb)) := :r)
+        (vswap! steps conj [(if (e/same-data? (i/get-value ra) (i/get-value rb)) := :r)
                             ra rb])
         steps))
     steps))
@@ -501,19 +515,43 @@
    (-> (trace came cur)
        (write-script (.-a cur) script opts))))
 
+(defn- single-map-change
+  "Return [key old new] if only one binding differs by identity. For a
+  fixed key set the cost of replacing that child bounds its optimal cost
+  below the cost of replacing the entire map. No sibling sizes are needed."
+  [a b]
+  (when (and (= :map (e/get-type a) (e/get-type b))
+             (= (count a) (count b))
+             (> (count a) 1)
+             (not (or (sorted? a) (sorted? b))))
+    (reduce-kv
+      (fn [change k v]
+        (let [w (get b k (e/nada))]
+          (cond
+            (identical? v w) change
+            (or change (identical? w (e/nada))) (reduced nil)
+            :else [k v w])))
+      nil a)))
+
 (defn diff
   "Create an EditScript that represents the minimal difference between `b` and `a`"
   ([a b]
    (diff a b nil))
   ([a b opts]
-   (let [script (e/edit-builder)]
-     (when-not (= a b)
-       (let [opts  (-> opts
-                       co/with-vec-deadline
-                       (assoc ::cost-memo (volatile! (transient {}))))
-             index-context (i/index-context)
-             roota (i/index a index-context)
-             rootb (i/index b index-context)
+   (let [script (e/edit-builder)
+         opts (co/diff-options opts)]
+     (cond
+       (e/same-data? a b) nil
+       (= 0 (:max-depth opts)) (e/replace-data script [] b)
+       :else
+       (let [change (single-map-change a b)
+             depth (when-some [limit (:max-depth opts)]
+                     (if change (dec (long limit)) limit))
+             opts  (assoc opts ::cost-memo (volatile! (transient {}))
+                               ::prefix (when change [(first change)]))
+             index-context (i/index-context depth)
+             roota (i/index (if change (nth change 1) a) index-context)
+             rootb (i/index (if change (nth change 2) b) index-context)
              root-coord (coord roota rootb)
              came  (volatile! {})
              cost  (diff-coord* roota rootb root-coord came opts)]

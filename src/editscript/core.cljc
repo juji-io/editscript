@@ -14,48 +14,41 @@
             [editscript.diff.quick :as q]
             [editscript.diff.a-star :as a])
   #?(:clj (:import [editscript.edit EditScript]
-                   [clojure.lang MapEntry]
                    [java.util IdentityHashMap])
      :cljr (:import [editscript.edit EditScript]
-                   [clojure.lang MapEntry]
                    [System.Runtime.CompilerServices RuntimeHelpers])))
 
 (defn diff
   "Create an editscript to represent the transformations needed to turn a
   Clojure data structure `a` into another Clojure data structure `b`.
 
-  This function accepts any nested Clojure data structures. In Clojure, those
-  implement `IPersistentVector`, `IPersistentMap`, `IPersistentList`,
-  and `IPersistentSet` will be treated as collections. The same are true for
-  the corresponding deftypes in Clojurescript, such as `PersistentVector`,
-  `PersistentMap`, and so on. Anything else are treated as atomic values.
+  Traverse maps, vectors, lists, sets and map entries recursively. Map
+  entries have fixed key and value slots at indices 0 and 1. Other values
+  are atomic unless string diffing is enabled. A transition between an
+  entry and an equal sequence requires a replacement for later edits.
 
-  The editscript is represented as a vector of basic operations: add `:+`,
-  delete `:-`, and replace `:r`. Each operation also include a path to the
-  location of the operation, which is similar to the path vector in `update-in`.
-  However, editscript path works for all above four collection types, not just
-  associative ones. For `:+` and `:r`, a new value is also required.
+  Each edit names a path in the state produced by the preceding edits.
+  An empty path names the root. Use `get-edits` to obtain the edit vector
+  and `locate` to inspect a path.
 
-  The following options are supported in the option map of the last argument:
+  Options in the last argument
 
-  * `:algo`  chooses the diff algorithm. The value can be `:a-star` (default) or
-  `:quick`; `:a-star` algorithm minimize the size of the resulting editscript,
-  `:quick` algorithm is much faster, but does not producing diff with minimal size.
+  * `:algo` selects `:a-star` (default) for compact scripts or `:quick`
+  for a fast traversal.
 
-  * `:str-diff` specifies the granularity of string diffing. It may have one of
-  the following values:
-       - `:none`  (default), do not perform string diffing, the fastest.
-       - `:line`, diff by line.
-       - `:word`, diff by word,
-       - `:character`, diff by character, the slowest.
+  * `:str-diff` chooses `:none` (default), `:line`, `:word` or `:character`.
+  A word or line edit that would lose delimiters uses a replacement.
 
-  * `:str-change-limit`, a less than `1.0` and greater than `0.0` double value,
-  representing percentage (default `0.2`). Only diff string when less than given
-  percentage is changed, otherwise replace the string.
+  * `:str-change-limit` sets the maximum fraction of original string units
+  that can change (default 0.2). At or above this limit replace the string.
+
+  * `:max-depth` limits edit paths to this many components (default nil).
+  At the limit a changed value is replaced as a whole. Zero means root only.
 
   * `:vec-timeout` specifies a timeout in milliseconds (default `1000`),
   shared by nested vector, list, and string comparisons, as they have O(n^2)
-  running time. When timed-out, a replacement operation will be used."
+  worst-case running time. A timeout triggers a replacement. Pass nil to
+  disable the deadline."
   ([a b]
    (diff a b nil))
   ([a b {:keys [algo]
@@ -79,8 +72,7 @@ into an EditScript"}
   valid-edits? e/valid-edits?)
 
 (def ^{:arglists '([this that])
-       :doc      "Concate that editscript onto this editscript, return the new
-editscript"}
+       :doc      "Return a script that applies this script followed by that script."}
   combine e/combine)
 
 (def ^{:arglists '([es])
@@ -162,7 +154,7 @@ obtained through calling `get-edits` on an EditScript"}
 (defn- data-nodes*
   ^long [data]
   (let [type (e/get-type data)]
-    (if (contains? #{:map :set :vec :lst} type)
+    (if (contains? #{:map :set :vec :lst :entry} type)
       (collection-nodes type data)
       1)))
 
@@ -185,7 +177,7 @@ obtained through calling `get-edits` on an EditScript"}
 (defn- cached-data-nodes*
   ^long [context data]
   (let [type (e/get-type data)]
-    (if (contains? #{:map :set :vec :lst} type)
+    (if (contains? #{:map :set :vec :lst :entry} type)
       (if-some [cached (cached-size context data)]
         (long cached)
         (let [size (cached-collection-nodes context type data)]
@@ -198,27 +190,68 @@ obtained through calling `get-edits` on an EditScript"}
   [data]
   (data-nodes* data))
 
-(defn- get-data
-  [data path]
-  (loop [[f & r] path
-         v       data]
-    (let [c (p/vget v f)]
-      (if r
-        (recur r c)
-        c))))
+(defn- lookup-member [value k missing]
+  (if (sorted? value)
+    ;; A tree lookup can fail before it has a chance to return missing.
+    (try
+      (get value k missing)
+      #?@(:clj  [(catch ClassCastException _ missing)
+                 (catch IllegalArgumentException _ missing)]
+          :cljr [(catch System.InvalidCastException _ missing)
+                 (catch System.ArgumentException _ missing)]
+          :cljs [(catch js/Error err
+                   ;; cljs.core/compare throws a plain Error for mixed types.
+                   (if (re-find #"^Cannot compare " (.-message err))
+                     missing
+                     (throw err)))]))
+    (get value k missing)))
+
+(defn locate
+  "Look up an edit path in the supplied state. [] returns the state itself.
+  Maps use keys and sets use members. Vectors, lists and map entries use
+  zero-based indices. Return not-found (default nil) for a missing path,
+  incompatible sorted key, invalid index or descent through a scalar.
+  For a combined script, supply the state immediately before the edit
+  being inspected."
+  ([data path] (locate data path nil))
+  ([data path not-found]
+   (loop [value data, steps (seq path)]
+     (if steps
+       (let [k (first steps)
+             missing (e/nada)
+             child (case (e/get-type value)
+                     (:map :set) (lookup-member value k missing)
+                     (:vec :lst :entry)
+                     (if (and (nat-int? k) (<= (long k) 2147483647))
+                       (nth value k missing)
+                       missing)
+                     missing)]
+         (if (identical? missing child)
+           not-found
+           (recur child (next steps))))
+       value))))
 
 (defn change-ratio
-  "Return an approximation of the ratio of changes of an editscript, a double"
+  "Approximate changed nodes divided by the original node count. Each
+  operation contributes separately, so the result may exceed one."
   [origin editscript]
   (let [context     (size-context)
-        origin-size (cached-data-nodes* context origin)]
-    (double
-      (/ (reduce
-           (fn [^long sum [path op v]]
-             (+ sum (case op
-                      (:r :+) (cached-data-nodes* context v)
-                      (:s :sw :sl) 1
-                      :-      (cached-data-nodes*
-                                context (get-data origin path)))))
-           0 (get-edits editscript))
-         origin-size))))
+        origin-size (cached-data-nodes* context origin)
+        edits       (get-edits editscript)
+        last-delete (volatile! nil)
+        changed     (reduce-kv
+                      (fn [^long sum i [_ op v]]
+                        (case op
+                          (:r :+) (+ sum (cached-data-nodes* context v))
+                          (:s :sw :sl) (inc sum)
+                          :- (do (vreset! last-delete i) sum)))
+                      0 edits)
+        removed     (volatile! 0)]
+    ;; Only deletions need the evolving state. Reuse the batch cursor so a
+    ;; prefix of repeated deletions still takes a single pass.
+    (when-some [i @last-delete]
+      (if (zero? i)
+        (vreset! removed (cached-data-nodes* context (locate origin (ffirst edits))))
+        (p/patch-edits origin (subvec edits 0 (inc (long i)))
+                       #(vswap! removed + (cached-data-nodes* context %)))))
+    (double (/ (+ (long changed) (long @removed)) origin-size))))

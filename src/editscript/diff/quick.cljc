@@ -64,6 +64,11 @@
     (when-not (contains? a vb)
       (diff* script (conj path vb) (e/nada) vb opts))))
 
+(defn- diff-entry
+  [script path a b opts]
+  (diff* script (conj path 0) (key a) (key b) opts)
+  (diff* script (conj path 1) (val a) (val b) opts))
+
 (defn- diff-lst
   [script path a b opts]
   (diff-vec script path (vec a) (vec b) opts))
@@ -78,18 +83,22 @@
   [script path a b {:keys [str-diff]
                     :or   {str-diff :none}
                     :as   opts}]
-  (when-not (= a b)
-    (case (e/get-type a)
-      :nil (e/add-data script path b)
-      :map (c/coll-case a b script path :map #'diff-map opts)
-      :vec (c/coll-case a b script path :vec #'diff-vec opts)
-      :set (c/coll-case a b script path :set #'diff-set opts)
-      :lst (c/coll-case a b script path :lst #'diff-lst opts)
-      :str (if (= str-diff :none)
-             (diff-val script path a b)
-             (c/coll-case a b script path :str
-                          #'editscript.util.common/diff-str opts))
-      :val (diff-val script path a b))))
+  (when-not (e/same-data? a b)
+    (cond
+      (identical? a (e/nada)) (e/add-data script path b)
+      (c/at-depth-limit? opts path) (diff-val script path a b)
+      :else
+      (case (e/get-type a)
+        :entry (c/coll-case a b script path :entry #'diff-entry opts)
+        :map (c/coll-case a b script path :map #'diff-map opts)
+        :vec (c/coll-case a b script path :vec #'diff-vec opts)
+        :set (c/coll-case a b script path :set #'diff-set opts)
+        :lst (c/coll-case a b script path :lst #'diff-lst opts)
+        :str (if (= str-diff :none)
+               (diff-val script path a b)
+               (c/coll-case a b script path :str
+                            #'editscript.util.common/diff-str opts))
+        :val (diff-val script path a b)))))
 
 (defn diff
   "Create an EditScript that represents the difference between `b` and `a`
@@ -98,7 +107,7 @@
   ([a b]
    (diff a b nil))
   ([a b opts]
-   (let [script (e/edit-builder)]
-     (when-not (= a b)
-       (diff* script [] a b (c/with-vec-deadline opts)))
+   (let [script (e/edit-builder)
+         opts (c/diff-options opts)]
+     (diff* script [] a b opts)
      (e/persistent-script! script))))

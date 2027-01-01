@@ -97,5 +97,10 @@ jobs:
          with:
           node-version: '24'
 
+       - name: Check standalone ClojureScript consumer
+         run: |
+           lein run -m editscript.consumer-check
+           node out/consumer.js
+
        - name: Run node tests
          run: lein doo node once

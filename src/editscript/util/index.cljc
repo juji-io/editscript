@@ -18,14 +18,28 @@
 
 (defn- collection-type?
   [type]
-  (contains? #{:map :set :vec :lst} type))
+  (contains? #{:map :set :vec :lst :entry} type))
+
+(deftype LimitedContext [cache child])
 
 (defn index-context
-  "Create metadata storage that can be shared by indexes over shared data."
-  []
-  #?(:clj  (IdentityHashMap.)
-     :cljs (js/WeakMap.)
-     :cljr (volatile! {})))
+  "Share metadata for identical subtrees with the same remaining depth.
+  Each bounded level allocates its cache on demand. At zero, nil marks
+  an opaque leaf. Unlimited indexes use one cache at every level."
+  ([]
+   #?(:clj  (IdentityHashMap.)
+      :cljs (js/WeakMap.)
+      :cljr (volatile! {})))
+  ([depth]
+   (cond
+     (nil? depth) (index-context)
+     (pos? depth) (->LimitedContext (index-context)
+                                   (delay (index-context (dec depth)))))))
+
+(defn- child-context [context]
+  (if (instance? LimitedContext context)
+    @(.-child ^LimitedContext context)
+    context))
 
 (defn- cached-metadata
   [context data]
@@ -78,18 +92,21 @@
 
 (defn- data-metadata
   [context data]
-  (let [type (e/get-type data)]
+  (let [type (when context (e/get-type data))]
     (if (collection-type? type)
-      (or (cached-metadata context data)
-          (cache-metadata! context data
-                           (collection-metadata context type data)))
+      (let [cache (if (instance? LimitedContext context)
+                    (.-cache ^LimitedContext context)
+                    context)]
+        (or (cached-metadata cache data)
+            (cache-metadata! cache data
+                             (collection-metadata (child-context context) type data))))
       leaf-metadata)))
 
 (defn- empty-children
   [type]
   (transient
     (case type
-      (:vec :lst) []
+      (:vec :lst :entry) []
       (:map :set) {})))
 
 (defprotocol INode
@@ -143,12 +160,14 @@
   (get-order [_] order)
   (get-size [_] size)
   (children-realized? [_]
-    (or (not (collection-type? (e/get-type value)))
+    (or (nil? context)
+        (not (collection-type? (e/get-type value)))
         (some? children)))
   (realize-children [this]
     (let [type (e/get-type value)]
-      (when (and (nil? children) (collection-type? type))
+      (when (and context (nil? children) (collection-type? type))
         (let [metadata (data-metadata context value)
+              child-ctx (child-context context)
               span     (metadata-span metadata)
               start    (- order (- span size))]
           (loop [entries    (seq value)
@@ -162,16 +181,16 @@
                     child-key      (case type
                                      :map (clojure.core/key entry)
                                      :set entry
-                                     (:vec :lst) child-index)
+                                     (:vec :lst :entry) child-index)
                     child-value    (if (= type :map)
                                      (clojure.core/val entry)
                                      entry)
-                    child-metadata (data-metadata context child-value)
+                    child-metadata (data-metadata child-ctx child-value)
                     child-span     (metadata-span child-metadata)
-                    child           (make-node context child-key child-value
+                    child           (make-node child-ctx child-key child-value
                                                this child-start child-metadata)
                     lookup'         (case type
-                                      (:vec :lst) (conj! lookup child)
+                                      (:vec :lst :entry) (conj! lookup child)
                                       (:map :set) (assoc! lookup child-key child))]
                 (when last-node (set-next last-node child))
                 (recur (clojure.core/next entries)

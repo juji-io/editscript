@@ -13,7 +13,7 @@
   (case (e/get-type value)
     :map (vec value)
     :set (mapv #(vector % %) value)
-    (:vec :lst) (mapv vector (range) value)
+    (:vec :lst :entry) (mapv vector (range) value)
     []))
 
 (defn- sibling-chain
@@ -34,8 +34,8 @@
               (let [type       (e/get-type value)
                     specs      (child-specs value)
                     children   (i/get-children node)
-                    sequence?  (contains? #{:vec :lst} type)
-                    collection? (contains? #{:map :set :vec :lst} type)
+                    sequence?  (contains? #{:vec :lst :entry} type)
+                    collection? (contains? #{:map :set :vec :lst :entry} type)
                     {:keys [nodes terminated?]}
                     (sibling-chain node (count specs))
                     child-nodes (mapv (fn [[child-key _]]
@@ -75,6 +75,7 @@
   (let [data       {:vector [0 {:leaf 1}]
                     :list   '(2 3)
                     :map    {:nested 4}
+                    :entry  (find {[:k] {:age 31}} [:k])
                     :set    #{5 6}}
         root       (i/index data)
         root-kids  (i/get-children root)

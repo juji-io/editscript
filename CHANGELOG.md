@@ -1,11 +1,32 @@
 # Change Log
 
-## [0.9.0] - Unreleased
+## [1.0.0-SNAPSHOT] - Unreleased
 
 ### Added
 - `editscript.pretty` prints or renders changes between values and from
   stored or combined scripts. Includes configurable context, ANSI colour
   and inline character, word and line edits.
+- `editscript.core/locate` looks up edit paths and accepts an optional
+  fallback for missing values (#36).
+- Both algorithms support `:max-depth` and recursively compare the key
+  and value of a native map entry. Patching preserves the entry type
+  when editing these slots (#7, #20).
+- Added replay fixtures from 0.8.0 and the readable diff development
+  revision. Documented root paths, saved scripts and composition (#2, #8, #40).
+
+### Fixed
+- Word and line diffs preserve exact target delimiters. Existing stored
+  scripts retain their original interpretation.
+- `change-ratio` counts values removed at the time of deletion, including
+  repeated indices and combined edits (#35).
+- A* sequence offsets no longer collide with a user map key named `:delta`.
+- Qualified ClojureScript type hints and added a standalone consumer
+  build that fails on undeclared variables (#38).
+
+### Improved
+- A* can skip indexing shared siblings when one value changes in a root
+  map. See the [JVM and Node benchmark](bench/shared-values.md) (#39).
+
 
 ## [0.8.0] - 2026-08-16
 

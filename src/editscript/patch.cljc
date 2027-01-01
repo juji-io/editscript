@@ -24,7 +24,7 @@
   [x p]
   (case (e/get-type x)
     (:map :vec :set) (get x p)
-    :lst             (nth x p)))
+    (:entry :lst)    (nth x p)))
 
 (defn- vdelete
   [x p]
@@ -240,6 +240,10 @@
   (case (e/get-type x)
     :map (assoc x p v)
     :vec (assoc x p v)
+    :entry (cond
+             (= p 0) (e/make-entry v (val x))
+             (= p 1) (e/make-entry (key x) v)
+             :else (throw (ex-info "Invalid map entry index" {:index p})))
     :set (-> x (disj p) (conj v))
     :lst (->> (split-at p x)
               (#(concat (nth % 0) (conj (rest (nth % 1)) v)))
@@ -321,7 +325,7 @@
 (defn- batch-sequence-edits
   "Apply a streamable run of direct sequence edits while copying the source
   sequence only once."
-  [source edits]
+  [source edits on-delete]
   (let [source (if (= :vec (e/get-type source)) source (vec source))]
     (loop [source-i (long 0)
            cursor   (long 0)
@@ -334,7 +338,8 @@
               out      (append-range! out source source-i next-i)
               remaining (next edits)]
           (case op
-            :- (recur (long (inc next-i)) p out remaining)
+            :- (do (when on-delete (on-delete (nth source next-i)))
+                   (recur (long (inc next-i)) p out remaining))
             :+ (recur next-i (long (inc p)) (conj! out value) remaining)
             (:r :s :sw :sl)
             (recur (long (inc next-i))
@@ -351,16 +356,18 @@
 
 (defn- patch-direct-edits
   "Apply edits whose paths all point to direct children of `parent`."
-  [parent edits]
+  [parent edits on-delete]
   (let [type        (e/get-type parent)
         multiple?   (boolean (next edits))
         structural? (and (= type :vec) (some structural-edit? edits))]
     (if (and multiple?
              (or (= type :lst) structural?)
              (streamable-sequence-edits? parent edits))
-      (restore-sequence-type parent (batch-sequence-edits parent edits))
+      (restore-sequence-type parent (batch-sequence-edits parent edits on-delete))
       (reduce
         (fn [x [path op value]]
+          (when (and on-delete (= op :-))
+            (on-delete (vget x (peek path))))
           (valter x (peek path) op value))
         parent
         edits))))
@@ -389,24 +396,27 @@
         i))))
 
 (defn patch-edits
-  "Apply a vector of edits, batching consecutive edits with the same parent.
-  Root edits remain ordering barriers and are applied individually."
-  [old edits]
-  (let [n (long (count edits))]
-    (case n
-      0 old
-      1 (patch* old (nth edits 0))
-      (loop [result old
-             i      (long 0)]
-        (if (< i n)
-          (let [edit (nth edits i)
-                path (nth edit 0)]
-            (if (seq path)
-              (let [parent (pop path)
-                    end    (parent-run-end edits i parent)
-                    run    (subvec edits i end)]
-                (recur (update-at-path result parent
-                                       #(patch-direct-edits % run))
-                       (long end)))
-              (recur (patch* result edit) (long (inc i)))))
-          result)))))
+  "Apply edits in order, batching runs with the same parent. An optional
+  observer receives each deleted value immediately before its removal."
+  ([old edits]
+   (case (count edits)
+     0 old
+     1 (patch* old (nth edits 0))
+     (patch-edits old edits nil)))
+  ([old edits on-delete]
+   (let [n (long (count edits))]
+     (loop [result old
+            i      (long 0)]
+       (if (< i n)
+         (let [edit (nth edits i)
+               path (nth edit 0)]
+           (if (seq path)
+             (let [parent (pop path)
+                   end    (parent-run-end edits i parent)
+                   run    (subvec edits i end)]
+               (recur (update-at-path result parent
+                                      #(patch-direct-edits % run on-delete))
+                      (long end)))
+             (do (when (and on-delete (= :- (nth edit 1))) (on-delete result))
+                 (recur (patch* result edit) (long (inc i))))))
+         result)))))
