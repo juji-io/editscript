@@ -24,6 +24,8 @@
   build that fails on undeclared variables (#38).
 
 ### Improved
+- A* aligns vectors and lists of map entries using the fast sequence
+  algorithm and retains recursive edits within changed entries.
 - A* can skip indexing shared siblings when one value changes in a root
   map. See the [JVM and Node benchmark](bench/shared-values.md) (#39).
 

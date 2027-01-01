@@ -120,7 +120,7 @@
                 :cljr Int64/MaxValue
                 :cljs js/Number.POSITIVE_INFINITY)))
 
-(declare diff*)
+(declare diff* diff-coord*)
 
 (defn- compute-cost
   [^Coord cur came g op opts]
@@ -319,43 +319,65 @@
       v
       (vec v))))
 
+(defn- unique-keys [entries]
+  (let [ks (mapv key entries)]
+    (when (= (count ks) (count (set ks))) ks)))
+
+(defn- aligned-op [by-key? na nb]
+  ;; A match in the key vectors says nothing about the values.
+  (if (and by-key?
+           (not (e/same-data? (val (i/get-value na)) (val (i/get-value nb)))))
+    :r :=))
+
 (defn- use-quick
-  [ra rb ^Coord root came opts]
-  (let [edits (co/vec-edits (vec-fn ra) (vec-fn rb) opts)]
+  [ra rb ^Coord root came opts entries?]
+  (let [a (vec-fn ra)
+        b (vec-fn rb)
+        ;; A map's keys still align after value edits. Repeated keys cannot
+        ;; identify an entry, so align the full entries in that case.
+        ka (when entries? (unique-keys a))
+        kb (when ka (unique-keys b))
+        edits (if kb (co/vec-edits ka kb opts) (co/vec-edits a b opts))]
     (if (= edits :timeout)
-      edits
+      ::timeout
       (let [first-a (i/get-first ra)
             first-b (i/get-first rb)]
-        (loop [[op & ops] edits
+        (loop [[step & more] edits
                na         first-a
                nb         first-b
                cur        (coord first-a first-b)
                m          (transient {})
                cost       0]
-          (if op
+          (if step
             (let [na' (next-node na ra)
                   nb' (next-node nb rb)
-                  sb  (i/get-size nb)]
-              (if (integer? op)
-                (let [nbr (coord-or-end root na' nb')]
-                  (recur (if (> ^long op 1) `[~(dec ^long op) ~@ops] ops)
-                         na' nb' nbr
-                         (assoc! m nbr [cur :=])
-                         (long cost)))
-                (case op
-                  :- (let [nbr (coord-or-end root na' nb)]
-                       (recur ops na' nb nbr
-                              (assoc! m nbr [cur op])
-                              (inc (long cost))))
-                  :+ (let [nbr (coord-or-end root na nb')]
-                       (recur ops na nb' nbr
-                              (assoc! m nbr
-                                      [cur (if (identical? na ra) :a :i)])
-                              (+ (long cost) 1 (long sb))))
-                  :r (let [nbr (coord-or-end root na' nb')]
+                  sb  (i/get-size nb)
+                  ops (if (and (integer? step) (> ^long step 1))
+                        (cons (dec ^long step) more) more)
+                  op  (if (integer? step) (aligned-op kb na nb) step)]
+              (case op
+                := (let [nbr (coord-or-end root na' nb')]
+                     (recur ops na' nb' nbr
+                            (assoc! m nbr [cur :=])
+                            (long cost)))
+                :- (let [nbr (coord-or-end root na' nb)]
+                     (recur ops na' nb nbr
+                            (assoc! m nbr [cur op])
+                            (inc (long cost))))
+                :+ (let [nbr (coord-or-end root na nb')]
+                     (recur ops na nb' nbr
+                            (assoc! m nbr [cur (if (identical? na ra) :a :i)])
+                            (+ (long cost) 1 (long sb))))
+                :r (let [nbr (coord-or-end root na' nb')
+                         ;; Retain the recursive trace and cost for this pair.
+                         delta (if entries?
+                                 (diff-coord* na nb cur came opts)
+                                 (inc (long sb)))]
+                     (if (and entries? (co/vec-timed-out? opts))
+                       ::timeout
                        (recur ops na' nb' nbr
                               (assoc! m nbr [cur op])
-                              (+ (long cost) 1 (long sb)))))))
+                              (+ (long cost) (long delta)))))))
             (do (vswap! came assoc cur (persistent! m))
                 cost)))))))
 
@@ -386,13 +408,14 @@
       (if (e/same-data? va vb)
         (do (vswap! came assoc coord {}) 0)
         (let [r (inc ^long sb)
-              a (if (and (#{:vec :lst} typea)
-                         (or (= sa (inc (count (i/get-children ra))))
-                             (= sb (inc (count (i/get-children rb))))))
-                  ;; vec or lst contains leaves only, safe to use quick algo.
-                  (let [res (use-quick ra rb coord came opts)]
-                    (if (= res :timeout) (inc r) res))
-                  ;; otherwise run A*
+              sequence? (#{:vec :lst} typea)
+              leaves? (and sequence?
+                           (or (= sa (inc (count (i/get-children ra))))
+                               (= sb (inc (count (i/get-children rb))))))
+              entries? (and sequence? (not leaves?)
+                            (every? map-entry? va) (every? map-entry? vb))
+              a (if (or leaves? entries?)
+                  (use-quick ra rb coord came opts entries?)
                   (A* typea coord came opts r))]
           (cond
             (or (= a ::bounded) (= a ::timeout)) (replace-cost came coord sb)

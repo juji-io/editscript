@@ -309,12 +309,12 @@ complexity. We designed an A\* based algorithm to achieve some speedup. Instead
 of searching the whole editing graph, we typically search a portion of it along
 the diagonal.
 
-The implementation is optimized for speed. Currently the algorithm spent most of
-its running time calculating the cost of next steps, perhaps due to the use of a
-very generic heuristic. A more specialized heuristic for our case should reduce
-the number of steps considered. For special cases of vectors and lists
-consisting of leaves only, we also use the quick algorithm below to enhance the
-speed.
+A\* uses the quick sequence algorithm to align vectors and lists of leaves.
+It also uses fast alignment when both sequences contain only map entries,
+as in `(vec m)`. If each sequence has unique keys, A\* aligns the keys
+and compares the corresponding values. If either sequence repeats a key,
+it aligns whole entries. In both cases A\* can still emit nested edits
+inside the paired entries.
 
 Although much slower than the non-optimizing quick algorithm below, the
 algorithm is practical for common Clojure data that include lots of maps. Maps

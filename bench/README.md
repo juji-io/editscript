@@ -23,6 +23,16 @@ reproducibly seeded `test.check` generators. Results are written to
 
 The existing cross-library diff benchmark remains in `bench.clj`.
 
+## A* on map entries
+
+Run `lein run -m entry-sequence-bench` from this directory to measure
+default A* on `(vec m)` for a 2,000-entry hash map with 100 and 500
+changed values. Each row reports the median of seven diff times after
+three warmups and the corresponding edit count. Check that the script
+retains one edit per changed value. A single root replacement can
+indicate a timeout. Each sample verifies replay and native entry types
+outside the timed interval.
+
 ## A* priority queue
 
 The A* queue benchmark keeps the previous non-pruning queue as a local

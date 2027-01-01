@@ -21,6 +21,7 @@
             [editscript.patch :as patch]
             [editscript.pretty :as pretty]
             [editscript.pretty.tree :as tree]
+            [editscript.util.common :as common]
             [editscript.util.index :as index]))
 
 ;; Generated with :quick on 0.8.0 (0692e0e) and the 0.9.0 development
@@ -162,6 +163,44 @@
     (is (= [[[:x :age] :r 32]]
            (e/get-edits (diff {:x {:age 31}} {:x {:age 32}}))))
     (is (not (map-entry? (e/patch [0 1] (diff [0 1] [0 2])))))))
+
+(deftest large-entry-sequence
+  (let [m (zipmap (range 2000) (range 2000))
+        a (vec m)
+        b (vec (reduce #(update %1 %2 inc) m (range 500)))
+        clock (volatile! 0)
+        ;; Give the default deadline a deterministic budget of clock checks.
+        ;; A full search of the sequence frontier exhausts it.
+        s (with-redefs [common/current-time #(vswap! clock inc)] (e/diff a b))
+        patched (e/patch a s)]
+    (is (= 500 (e/edit-distance s)))
+    (is (every? (fn [[[i slot :as path] op v]]
+                  (and (= 2 (count path)) (= slot 1) (= op :r)
+                       (= v (val (nth b i)))))
+                (e/get-edits s)))
+    (is (= b patched))
+    (is (every? map-entry? patched))
+    (is (= [[[] :r b]] (e/get-edits (e/diff a b {:vec-timeout 0}))))))
+
+(deftest entry-sequence-alignment
+  (doseq [wrap [identity #(apply list %)]]
+    (let [a (wrap [(entry :old 0) (entry nil {:x 1}) (entry false 3)])
+          b (wrap [(entry nil {:x 2}) (entry false 3) (entry :new 4)])
+          s (e/diff a b {:vec-timeout nil})
+          patched (e/patch a s)]
+      (is (= [[[0] :-] [[0 1 :x] :r 2] [[2] :+ (entry :new 4)]]
+             (e/get-edits s)))
+      (is (= b patched (tree/after (tree/annotate a s))))
+      (is (every? map-entry? patched)))
+    (let [a (wrap [(entry :k 1) (entry :k 2) (entry :k 3)])
+          b (wrap [(entry :k 2) (entry :k 3)])]
+      (is (= [[[0] :-]] (e/get-edits (e/diff a b)))))
+    (let [a (wrap [(entry :k "hello word")])
+          b (wrap [(entry :k "hello world")])
+          edits #(e/get-edits (e/diff a b {:str-diff :character :max-depth %}))]
+      (is (= [[[0 1] :s [9 [:+ "l"] 1]]] (edits nil)))
+      (is (= [[[0 1] :r "hello world"]] (edits 2)))
+      (is (= [[[0] :r (first b)]] (edits 1))))))
 
 (deftest exact-string-targets
   (doseq [algo [:quick :a-star]
