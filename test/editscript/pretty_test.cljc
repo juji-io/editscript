@@ -197,9 +197,28 @@
     (is (= (str colour "\n") (with-out-str (p/print-diff a b opts))))
     (is (= (str plain "\n") (with-out-str (p/print-script a script {:color? false}))))))
 
-(deftest unchanged-nan-key
+(deftest entry-layout
+  (let [pair (first {:k 1})]
+    (is (= "- #entry [:k 1]\n+ [:k 1]" (p/render-diff pair [:k 1])))
+    (is (= "- [:k 1]\n+ #entry [\n+   :k\n+   1\n+ ]"
+           (p/render-diff [:k 1] pair {:width 8})))
+    (is (= "  #entry [\n    :k\n-   1\n+   2\n  ]"
+           (p/render-diff pair (first {:k 2}))))
+    (is (str/includes? (p/render-diff [pair 0] [pair 1]) "[#entry [:k 1]"))
+    (is (str/includes? (p/render-diff {:a pair} {:a [:k 1]} {:max-depth 0})
+                       "-   :a #entry ["))
+    (is (str/includes? (p/render-diff (first {:a pair}) (first {:a [:k 1]})
+                                      {:max-depth 0})
+                       "-   #entry ["))))
+
+(deftest nan-key
   (is (str/includes? (render (array-map ##NaN 1) [[[:other] :+ 2]])
-                     "##NaN 1")))
+                     "##NaN 1"))
+  (is (= "  {\n+  ##NaN 1\n  }" (p/render-diff {} (array-map ##NaN 1))))
+  (let [a {:x 0}
+        s (e/edits->script [[[##NaN] :+ 1] [[:x] :r 2]])]
+    (is (str/includes? (p/render-script a s) "+  ##NaN 1"))
+    (is (= [1 2] (sort (vals (tree/after (tree/annotate a s))))))))
 
 (deftest comparator-equivalent-paths
   (let [a (sorted-map-by #(compare (str/lower-case %1) (str/lower-case %2)) "A" 1)

@@ -190,24 +190,6 @@ obtained through calling `get-edits` on an EditScript"}
   [data]
   (data-nodes* data))
 
-(defn- lookup-member [value k missing]
-  (if (sorted? value)
-    ;; A tree lookup can fail before it has a chance to return missing.
-    (try
-      (get value k missing)
-      #?@(:clj  [(catch ClassCastException _ missing)
-                 (catch IllegalArgumentException _ missing)
-                 (catch NullPointerException _ missing)]
-          :cljr [(catch System.InvalidCastException _ missing)
-                 (catch System.ArgumentException _ missing)
-                 (catch System.NullReferenceException _ missing)]
-          :cljs [(catch js/Error err
-                   ;; cljs.core/compare throws a plain Error for mixed types.
-                   (if (re-find #"^Cannot compare " (.-message err))
-                     missing
-                     (throw err)))]))
-    (get value k missing)))
-
 (defn locate
   "Look up an edit path in the supplied state. [] returns the state itself.
   Maps use keys and sets use members. Vectors, lists and map entries use
@@ -221,13 +203,7 @@ obtained through calling `get-edits` on an EditScript"}
      (if steps
        (let [k (first steps)
              missing (e/nada)
-             child (case (e/get-type value)
-                     (:map :set) (lookup-member value k missing)
-                     (:vec :lst :entry)
-                     (if (and (nat-int? k) (<= (long k) 2147483647))
-                       (nth value k missing)
-                       missing)
-                     missing)]
+             child (p/lookup-child value k missing)]
          (if (identical? missing child)
            not-found
            (recur child (next steps))))
@@ -248,12 +224,15 @@ obtained through calling `get-edits` on an EditScript"}
                           (:s :sw :sl) (inc sum)
                           :- (do (vreset! last-delete i) sum)))
                       0 edits)
-        removed     (volatile! 0)]
+        removed     (volatile! 0)
+        on-delete   #(vswap! removed + (cached-data-nodes* context %))]
     ;; Only deletions need the evolving state. Reuse the batch cursor so a
     ;; prefix of repeated deletions still takes a single pass.
     (when-some [i @last-delete]
       (if (zero? i)
-        (vreset! removed (cached-data-nodes* context (locate origin (ffirst edits))))
-        (p/patch-edits origin (subvec edits 0 (inc (long i)))
-                       #(vswap! removed + (cached-data-nodes* context %)))))
+        (let [path (ffirst edits)]
+          (if (seq path)
+            (p/observe-deletion (locate origin (pop path)) (peek path) on-delete)
+            (on-delete origin)))
+        (p/patch-edits origin (subvec edits 0 (inc (long i))) on-delete)))
     (double (/ (+ (long changed) (long @removed)) origin-size))))

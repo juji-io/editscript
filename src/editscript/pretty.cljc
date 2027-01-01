@@ -15,10 +15,13 @@
             [editscript.edit :as edit]
             [editscript.pretty.tree :as tree]))
 
-(def ^:private delimiters
-  {:entry ["[" "]"] :vec ["[" "]"] :lst ["(" ")"] :map ["{" "}"] :set ["#{" "}"]})
+(def ^:private entry-tag "#entry ")
 
-(defn- printable [value]
+(def ^:private delimiters
+  {:entry [(str entry-tag "[") "]"]
+   :vec ["[" "]"] :lst ["(" ")"] :map ["{" "}"] :set ["#{" "}"]})
+
+(defn- escaped [value]
   ;; pr-str leaves some control characters (including ESC) unescaped.
   (str/replace (pr-str value) #"[\x00-\x1f\x7f-\x9f]"
                (fn [s]
@@ -26,6 +29,10 @@
                                :default (int (first s)))
                        digits "0123456789abcdef"]
                    (str "\\u00" (nth digits (quot code 16)) (nth digits (mod code 16)))))))
+
+(defn- printable [value]
+  (let [s (escaped value)]
+    (if (map-entry? value) (str entry-tag s) s)))
 
 (defn- preview [value width]
   (let [s (binding [*print-length* 4 *print-level* 2] (printable value))]
@@ -110,8 +117,8 @@
   "Wrap a whole addition or deletion at collection boundaries. A scalar
   may exceed the soft width. Every line retains the edit marker."
   [op prefix value width]
-  (let [s (printable value)
-        type (if (record? value) :map (edit/get-type value))
+  (let [type (if (record? value) :map (edit/get-type value))
+        s (printable value)
         [open close] (delimiters type)]
     (if (and open (seq value) (> (+ (count prefix) (count s)) width))
       (let [open (if (record? value) (record-opening s) open)
@@ -136,14 +143,15 @@
                (binding [*print-length* 0] (record-opening (printable record)))
                open)
         indent (apply str (repeat (count prefix) " "))
-        pad (str indent (if (or record (= :set (:type node))) "  " " "))
+        tagged? (or record (= :entry (:type node)))
+        pad (str indent (if (or tagged? (= :set (:type node))) "  " " "))
         children (with-context (ordered-children node) context)
         body (into [] (mapcat #(lines % pad opts)) children)
         [first-op first-text] (first body)
         ;; Share a delimiter with context, but never mark the enclosing
         ;; collection as added or removed just because an edge child is.
         opening (str prefix open)
-        body (if (and (not record) (= first-op :same))
+        body (if (and (not tagged?) (= first-op :same))
                (assoc body 0 [:same (str opening (subs first-text (count pad)))])
                (into [[:same opening]] body))]
     (if (= :same (first (peek body)))
@@ -156,8 +164,14 @@
       :gap [[:same (str pad "… " (:size node) " unchanged")]]
       :same [[:same (str prefix (preview value (- width (count prefix))))]]
       (:add :del) (value-lines op prefix value width)
-      :replace (concat (value-lines :del prefix (:old node) width)
-                       (value-lines :add prefix (:new node) width))
+      :replace (let [{:keys [old new]} node
+                     ;; A whole replacement can hide a nested entry/vector
+                     ;; transition because pr-str prints both as vectors.
+                     width (if (and (= (map-entry? old) (map-entry? new))
+                                    (= old new))
+                             0 width)]
+                 (concat (value-lines :del prefix old width)
+                         (value-lines :add prefix new width)))
       :str [[:same (str prefix (inline-string (:segments node) color?))]]
       :coll (collection-lines node prefix opts))))
 

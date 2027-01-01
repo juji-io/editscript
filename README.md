@@ -93,6 +93,8 @@ native entry type.
 An entry and a two-element vector or list can compare equal. Switching
 between them still emits a replacement so subsequent edits in a combined
 script can insert or delete sequence elements.
+Changing a record's type also requires a replacement, even when all
+its fields are unchanged.
 
 ```clojure
 (e/locate {:user {:age 31}} [:user :age])           ;; => 31
@@ -166,7 +168,8 @@ reads a printed map entry in a replacement payload as a vector.
 from the first script's result. `change-ratio` counts added and replacement
 nodes, one node per string edit and the nodes actually removed by each
 deletion. It divides the total by the original node count (4/6 above).
-Repeated changes can produce a ratio greater than one.
+Deleting an absent key or member contributes zero. Repeated changes can
+produce a ratio greater than one.
 
 ### Diff options
 
@@ -213,6 +216,9 @@ functions return plain text without a trailing newline.
 To inspect a saved script, supply its original data so deleted and replaced
 values are available. Script functions display the net changes from the
 supplied operations, including whole-value replacements and combined scripts.
+The renderer marks native map entries with `#entry` to distinguish them
+from vectors. This marker appears only in the display. Saved edits keep
+their original values.
 
 ```clojure
 (def saved [[[:user :age] :r 32]])
@@ -311,9 +317,9 @@ the diagonal.
 
 A\* uses the quick sequence algorithm to align vectors and lists of leaves.
 It also uses fast alignment when both sequences contain only map entries,
-as in `(vec m)`. If each sequence has unique keys, A\* aligns the keys
-and compares the corresponding values. If either sequence repeats a key,
-it aligns whole entries. In both cases A\* can still emit nested edits
+as in `(vec m)`. If each sequence has unique scalar keys, A\* aligns the
+keys and compares the corresponding values. For repeated or collection
+keys, it aligns whole entries. In both cases A\* can still emit nested edits
 inside the paired entries.
 
 Although much slower than the non-optimizing quick algorithm below, the

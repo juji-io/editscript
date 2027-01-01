@@ -161,8 +161,13 @@
 (declare same-node?)
 
 (defn- same-class? [a b]
-  #?(:cljs (identical? (type a) (type b))
+  #?(:bb (= (type a) (type b))
+     :cljs (identical? (type a) (type b))
      :default (identical? (class a) (class b))))
+
+(defn compatible-maps? [a b]
+  ;; Editing fields cannot change the record constructor.
+  (or (same-class? a b) (not (or (record? a) (record? b)))))
 
 (defn- same-vector? [a b depth pending]
   (let [n (count a)]
@@ -185,7 +190,7 @@
 
 (defn- same-map? [a b depth pending]
   (and (= (count a) (count b))
-       (or (same-class? a b) (not (or (record? a) (record? b))))
+       (compatible-maps? a b)
        (reduce-kv (fn [_ k v]
                     (let [w (get b k nada-instance)]
                       (if (and (not (identical? w nada-instance))
@@ -223,20 +228,24 @@
                (do (vswap! pending pop) (recur u v))
                true))))))
 
-(defn- sizing*
-  [data size]
-  (vswap! size inc)
-  (case (get-type data)
-    ;; Preserve the historical script size of maps (one per association).
-    :map (vswap! size + (count data))
-    (:vec :lst :set :entry) (doseq [child data] (sizing* child size))
-    nil))
-
 (defn- sizing
   [data]
-  (let [size (volatile! 0) ]
-    (sizing* data size)
-    @size))
+  ;; Keep pending siblings off the call stack, including for opaque
+  ;; replacements produced at the depth limit.
+  (loop [items (list data) pending nil size (long 0)]
+    (if items
+      (let [v (first items)
+            more (next items)
+            size (inc size)]
+        (case (get-type v)
+          ;; Preserve the historical script size of maps (one per association).
+          :map (recur more pending (+ size (count v)))
+          (:vec :lst :set :entry)
+          (recur (seq v) (if more (conj pending more) pending) size)
+          (recur more pending size)))
+      (if pending
+        (recur (first pending) (next pending) size)
+        size))))
 
 (declare generated-script-size)
 
@@ -322,9 +331,9 @@
             op    (nth edit 1)
             value (nth edit 2 nil)]
         (vswap! size + 2)
-        (sizing* path size)
+        (vswap! size + (sizing path))
         (case op
-          (:+ :r)      (sizing* value size)
+          (:+ :r)      (vswap! size + (sizing value))
           :-           nil
           (:s :sw :sl) (vswap! size inc))))
     @size))

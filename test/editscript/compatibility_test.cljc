@@ -54,6 +54,39 @@
 
 (defn- entry [k v] (first (array-map k v)))
 
+(defrecord LeftRecord [x y])
+(defrecord RightRecord [x y])
+
+(deftest record-type-transitions
+  (let [a (->LeftRecord 1 2)
+        b (->RightRecord 1 2)]
+    (doseq [algo [:quick :a-star]
+            [x y] [[a b] [a (->RightRecord 1 3)] [a {:x 1 :y 2}] [{:x 1 :y 2} b]
+                   [(entry a 0) (entry b 0)] [(entry :k a) (entry :k b)]
+                   [[(entry :k a)] [(entry :k b)]]]]
+      (let [s (e/diff x y {:algo algo :vec-timeout nil})]
+        (is (= y (e/patch x s)))
+        (is (= y (tree/after (tree/annotate x s))))))))
+
+(deftest deep-entry-payload
+  (let [depth 10000
+        deep (nth (iterate vector :v) depth)
+        value (entry :k deep)
+        s (e/diff nil value {:max-depth 0})
+        restored (e/edits->script (e/get-edits s))
+        combined (e/combine s (e/diff value nil {:max-depth 0}))]
+    (is (= (+ depth 7) (e/get-size s) (e/get-size restored)))
+    (is (identical? value (e/patch nil restored)))
+    (is (nil? (e/patch nil combined)))))
+
+(deftest bounded-entry-key-alignment
+  (let [k (nth (iterate vector :k) 40000)
+        a [(entry k 1)]
+        b [(entry k 2)]
+        s (e/diff a b {:max-depth 2 :vec-timeout nil})]
+    (is (= [[[0 1] :r 2]] (e/get-edits s)))
+    (is (identical? k (key (first (e/patch a s)))))))
+
 (deftest deep-data-equality
   (let [nest (fn [wrap x] (nth (iterate wrap x) 4000))]
     (doseq [wrap [vector #(vector :prefix % :suffix) #(list %) #(hash-map :k %)]]
@@ -253,6 +286,18 @@
         opts {:algo :quick}]
     (is (= 2.0 (e/change-ratio a (e/combine (e/diff a b opts) (e/diff b c opts))))))
   (is (= 1.0 (e/change-ratio [1 2] (e/edits->script [[[] :-]])))))
+
+(deftest missing-deletions
+  (is (= 0.0 (e/change-ratio (sorted-map :x 1) (e/edits->script [[["x"] :-]]))))
+  (doseq [[a k] [[{:a nil} :a] [{:a false} :a] [#{nil} nil] [#{false} false]]]
+    (let [del [[k] :-]]
+      (is (= 0.0 (e/change-ratio (empty a) (e/edits->script [del]))))
+      (is (= 0.5 (e/change-ratio a (e/edits->script [del del]))))))
+  (let [ratio #(e/change-ratio '([1 2]) (e/edits->script %))]
+    (is (= 0.0 (ratio [[[7] :-]])))
+    (is (= 0.75 (ratio [[[-1] :-]])))
+    (is (= 0.75 (ratio [[[0] :r [1 2]] [[7] :-]])))
+    (is (= 1.5 (ratio [[[0] :r [1 2]] [[-1] :-]])))))
 
 (test/defspec deletion-ratio-reference #?(:cljs 25 :cljr 25 :default 100)
   (prop/for-all [[a commands] gen/fuzz-edit-sequence-gen]

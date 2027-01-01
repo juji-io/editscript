@@ -144,15 +144,22 @@
   (let [by-key (if (sorted? a)
                  (reduce #(update %1 (ffirst %2) (fnil conj []) %2) (empty a) edits)
                  (group-by ffirst edits))
-        edited-keys (if (sorted? a) (keys by-key) (distinct (map ffirst edits)))
-        added (for [k edited-keys :when (not (contains? a k))] [k (e/nada)])
-        entries (if (sorted? a) (into a added) (concat a added))]
-    ;; Some keys, such as ##NaN, cannot reliably look up their own value.
-    (reduce (fn [out [k v]]
-              (if-let [changes (get by-key k)]
-                (into out (map-entry-nodes k v changes))
-                (conj out (assoc (same v) :key k))))
-            [] entries)))
+        added (remove #(contains? a (key %)) by-key)
+        ;; Only a sorted map needs new keys interleaved with existing ones.
+        entries (if (sorted? a)
+                  (into a (map (fn [[k _]] [k (e/nada)])) added)
+                  a)
+        children (reduce (fn [out [k v]]
+                           (if-let [changes (get by-key k)]
+                             (into out (map-entry-nodes k v changes))
+                             (conj out (assoc (same v) :key k))))
+                         [] entries)]
+    ;; A non-reflexive key such as ##NaN may not find its own group.
+    (if (sorted? a)
+      children
+      (reduce (fn [out [k changes]]
+                (into out (map-entry-nodes k (e/nada) changes)))
+              children added))))
 
 ;; A sequence cursor keeps processed slots on the left and pending ones on
 ;; the right. Deleted slots stay in display order but never count as live.

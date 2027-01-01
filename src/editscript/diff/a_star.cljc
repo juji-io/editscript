@@ -321,7 +321,9 @@
 
 (defn- unique-keys [entries]
   (let [ks (mapv key entries)]
-    (when (= (count ks) (count (set ks))) ks)))
+    ;; Hashing a compound key can force a lazy sequence or recurse far
+    ;; beyond the index depth. Align whole entries in that case.
+    (when (and (not-any? coll? ks) (= (count ks) (count (set ks)))) ks)))
 
 (defn- aligned-op [by-key? na nb]
   ;; A match in the key vectors says nothing about the values.
@@ -404,7 +406,8 @@
       (or (= 1 sa) (= 1 sb))
       (replace-cost came coord sb)
       ;; non-empty coll with same type, drill down
-      (= typea (e/get-type vb))
+      (and (= typea (e/get-type vb))
+           (or (not= :map typea) (e/compatible-maps? va vb)))
       (if (e/same-data? va vb)
         (do (vswap! came assoc coord {}) 0)
         (let [r (inc ^long sb)
@@ -544,6 +547,7 @@
   below the cost of replacing the entire map. No sibling sizes are needed."
   [a b]
   (when (and (= :map (e/get-type a) (e/get-type b))
+             (e/compatible-maps? a b)
              (= (count a) (count b))
              (> (count a) 1)
              (not (or (sorted? a) (sorted? b))))

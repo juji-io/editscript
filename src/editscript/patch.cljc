@@ -26,6 +26,41 @@
     (:map :vec :set) (get x p)
     (:entry :lst)    (nth x p)))
 
+(defn- lookup-member [value k missing]
+  (if (sorted? value)
+    ;; A tree lookup can fail before it has a chance to return missing.
+    (try
+      (get value k missing)
+      #?@(:clj  [(catch ClassCastException _ missing)
+                 (catch IllegalArgumentException _ missing)
+                 (catch NullPointerException _ missing)]
+          :cljr [(catch System.InvalidCastException _ missing)
+                 (catch System.ArgumentException _ missing)
+                 (catch System.NullReferenceException _ missing)]
+          :cljs [(catch js/Error err
+                   ;; cljs.core/compare throws a plain Error for mixed types.
+                   (if (re-find #"^Cannot compare " (.-message err))
+                     missing
+                     (throw err)))]))
+    (get value k missing)))
+
+(defn lookup-child [parent k missing]
+  (case (e/get-type parent)
+    (:map :set) (lookup-member parent k missing)
+    (:vec :lst :entry)
+    (if (and (nat-int? k) (<= (long k) 2147483647))
+      (nth parent k missing)
+      missing)
+    missing))
+
+(defn observe-deletion [parent k on-delete]
+  ;; List deletion uses split-at, which clamps negative indices to zero.
+  (let [missing (e/nada)
+        k (if (and (int? k) (neg? (long k)) (= :lst (e/get-type parent))) 0 k)
+        v (lookup-child parent k missing)]
+    (when-not (identical? v missing)
+      (on-delete v))))
+
 (defn- vdelete
   [x p]
   (case (e/get-type x)
@@ -367,7 +402,7 @@
       (reduce
         (fn [x [path op value]]
           (when (and on-delete (= op :-))
-            (on-delete (vget x (peek path))))
+            (observe-deletion x (peek path) on-delete))
           (valter x (peek path) op value))
         parent
         edits))))

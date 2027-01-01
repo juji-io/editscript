@@ -90,7 +90,9 @@
       :else
       (case (e/get-type a)
         :entry (c/coll-case a b script path :entry #'diff-entry opts)
-        :map (c/coll-case a b script path :map #'diff-map opts)
+        :map (if (e/compatible-maps? a b)
+               (c/coll-case a b script path :map #'diff-map opts)
+               (diff-val script path a b))
         :vec (c/coll-case a b script path :vec #'diff-vec opts)
         :set (c/coll-case a b script path :set #'diff-set opts)
         :lst (c/coll-case a b script path :lst #'diff-lst opts)
