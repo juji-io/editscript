@@ -193,7 +193,7 @@
            :insertions insertions
            :nested?    nested?})))))
 
-(defn- generated-unit
+(defn generated-unit
   [level index value changed?]
   (case level
     :character
@@ -212,7 +212,7 @@
     (apply str units)
     (if nested? [(vec units)] (vec units))))
 
-(defn- string-plan-edits
+(defn string-plan-edits
   [{:keys [level values actions insertions nested?]}]
   (let [length (count values)]
     (loop [index 0
@@ -518,7 +518,7 @@
         {:edit   [path :r value]
          :target (reference-replace-at state parent-path target-data)}))))
 
-(defn- realize-fuzz-command
+(defn realize-fuzz-command
   [state {:keys [kind] :as command}]
   (case kind
     :add     (realize-add state command)

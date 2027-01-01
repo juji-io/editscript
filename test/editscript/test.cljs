@@ -3,6 +3,7 @@
              [editscript.core-test]
              [editscript.correctness-test]
              [editscript.patch-test]
+             [editscript.pretty-test]
              [editscript.util.index-test]
              [editscript.util.pairing-test]
              [editscript.diff.a-star-test]
@@ -14,4 +15,5 @@
            'editscript.diff.quick-test
            'editscript.correctness-test
            'editscript.patch-test
+           'editscript.pretty-test
            'editscript.core-test)

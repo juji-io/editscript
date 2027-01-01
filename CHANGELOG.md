@@ -1,5 +1,12 @@
 # Change Log
 
+## [0.9.0] - Unreleased
+
+### Added
+- `editscript.pretty` prints or renders changes between values and from
+  stored or combined scripts. Includes configurable context, ANSI colour
+  and inline character, word and line edits.
+
 ## [0.8.0] - 2026-08-16
 
 ### Improved

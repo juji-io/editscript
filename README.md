@@ -93,8 +93,8 @@ structures (map and vector), whereas the editscript works for map, vector, list
 and set alike.
 
 The second element of an edit is a keyword representing the edit operation,
-which is one of `:-` (deletion), `:+` (addition), `:r ` (data replacement) or
-`:s` (string edit).
+which is one of `:-` (deletion), `:+` (addition), `:r` (data replacement),
+`:s` (character edit), `:sw` (word edit) or `:sl` (line edit).
 
 For addition and replacement operation, the third element is the value of new data.
 
@@ -117,6 +117,60 @@ v
 
 ```
 
+### Readable diffs
+
+Use `editscript.pretty` to inspect a change at the REPL or render it to a
+string for a log. The print functions use ANSI colour by default. The render
+functions return plain text without a trailing newline.
+
+```clojure
+(require '[editscript.core :as e]
+         '[editscript.pretty :as p])
+
+(def old {:user {:name "Ann" :age 31 :role :reader :team :sales}})
+(def new (assoc-in old [:user :age] 32))
+
+(p/print-diff old new {:context 1})
+```
+
+```text
+  {:user {
+-         :age 31
++         :age 32
+          :name "Ann"
+          … 2 unchanged}}
+```
+
+To inspect a saved script, supply its original data so deleted and replaced
+values are available. Script functions display the net changes from the
+supplied operations, including whole-value replacements and combined scripts.
+
+```clojure
+(def saved [[[:user :age] :r 32]])
+(def script (e/edits->script saved))
+(p/print-script old script {:color? false})
+(p/render-script old script {:context 0})
+
+(p/render-diff "hello word" "hello world" {:str-diff :character})
+;; => "  \"hello wor{+l+}d\""
+```
+
+All four functions take an optional final options map.
+
+* `:context` shows up to two unchanged siblings on each side of a change by
+  default. Use `0` to hide them or `nil` to show them all. Large unchanged
+  values are abbreviated.
+* `:width` sets a soft line width (default `80`). Long scalars can exceed it.
+* `:color?` turns ANSI colour on or off. Plain text keeps the `-` and `+`
+  markers. Inline string edits use `[-deleted-]` and `{+inserted+}`.
+
+`print-diff` and `render-diff` also take the usual `diff` options. They use
+`:algo :quick` by default to show individual changes where A* might replace
+a whole collection. Set `:algo :a-star` to use the normal `e/diff` default.
+String edits are opt-in. If word or line edits lose a delimiter, the diff
+functions fall back to whole-string replacements. A stored script can only
+show the changes it actually makes.
+
 ## :green_book: Documentation
 
 Please see [API Documentation](https://cljdoc.org/d/juji/editscript/CURRENT) for
@@ -135,8 +189,7 @@ the alternatives. The resulting charts of running [the benchmark](https://juji.i
 [3] algorithm by first converting trees into linear structures. It is only
 faster than A\* algorithm of Editscript. Its results are the largest in size.
 Although unable to achieve optimal tree diffing with this approach, it has some
-interesting use, e.g. visualization. So if you want to visualize the
-differences, use deep-diff2. This library does not do patch.
+interesting uses, including visualization. It does not support patching.
 
 [clojure.data/diff](https://clojuredocs.org/clojure.data/diff) and
 [differ](https://github.com/Skinney/differ) are similar to the quick algorithm
@@ -153,8 +206,8 @@ Unfortunately, it cuts corners. It fails all the property based tests, even if
 the tests considered only vectors and maps. Use it if you understand its failing
 patterns and are able to avoid them in your data.
 
-Editscript is designed for data diffing, e.g. data preservation and recovery,
-not for being looked at by humans. If speed is your primary concern, the quick
+Editscript supports data preservation and recovery, and `editscript.pretty`
+can display the same scripts for review. If speed is your primary concern, the quick
 algorithm of Editscript is the fastest among all the alternatives, and its diff
 size is reasonably small for the benchmarked data sets. If the diff size is your
 primary concern, A\* algorithm is the only available option that guarantees
