@@ -106,6 +106,10 @@
     (is (= :missing (e/locate (entry :x nil) [2] :missing)))))
 
 (deftest locate-sorted-keys
+  (doseq [xs [(sorted-map-by > 1 :x) (sorted-set-by > 1)]]
+    (is (= :missing (e/locate xs [nil] :missing)))
+    (is (nil? (e/locate xs [nil]))))
+  (is (= :found (e/locate (sorted-map nil :found) [nil] :missing)))
   (doseq [xs [(sorted-map :a 1) (sorted-set :a)
               (sorted-map 1 false) (sorted-set 1)]]
     (is (nil? (e/locate xs ["missing"])))

@@ -196,9 +196,11 @@ obtained through calling `get-edits` on an EditScript"}
     (try
       (get value k missing)
       #?@(:clj  [(catch ClassCastException _ missing)
-                 (catch IllegalArgumentException _ missing)]
+                 (catch IllegalArgumentException _ missing)
+                 (catch NullPointerException _ missing)]
           :cljr [(catch System.InvalidCastException _ missing)
-                 (catch System.ArgumentException _ missing)]
+                 (catch System.ArgumentException _ missing)
+                 (catch System.NullReferenceException _ missing)]
           :cljs [(catch js/Error err
                    ;; cljs.core/compare throws a plain Error for mixed types.
                    (if (re-find #"^Cannot compare " (.-message err))
